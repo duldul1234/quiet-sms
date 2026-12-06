@@ -6,3 +6,5 @@ local.properties
 *.keystore
 *.jks
 .env
+
+apk/
