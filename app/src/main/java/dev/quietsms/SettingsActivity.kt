@@ -2,8 +2,11 @@ package dev.quietsms
 
 import android.Manifest
 import android.app.KeyguardManager
+import android.app.role.RoleManager
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.provider.Telephony
 import android.text.format.DateUtils
 import android.view.MenuItem
 import android.widget.Button
@@ -71,6 +74,25 @@ class SettingsActivity : BaseActivity() {
         }
 
         showStats()
+        showDiagnostics()
+    }
+
+    /** Facts to share when something misbehaves (no message content). */
+    private fun showDiagnostics() {
+        val roleHeld = if (Build.VERSION.SDK_INT >= 29) {
+            val rm = getSystemService(RoleManager::class.java)
+            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_SMS)) rm.isRoleHeld(RoleManager.ROLE_SMS).toString() else "role unavailable"
+        } else "n/a (Android < 10)"
+        val legacy = Telephony.Sms.getDefaultSmsPackage(this) ?: "none"
+        val load = "${SmsRepo.cache?.size ?: 0} conversations in ${SmsRepo.lastLoadMs} ms via ${SmsRepo.lastLoadPath}"
+        val diag = findViewById<TextView>(R.id.diag)
+        diag.text = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}\n" +
+            "SMS role held: $roleHeld\nSystem default SMS app: $legacy\nTreated as default: ${SmsRepo.isDefault(this)}\n" +
+            "Last inbox load: $load\nMessages stored: counting…"
+        SmsRepo.reader.execute {
+            val total = try { SmsRepo.totalCount(this).toString() } catch (e: Exception) { "unknown" }
+            runOnUiThread { diag.text = diag.text.toString().replace("counting…", total) }
+        }
     }
 
     private fun hasPermission(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED

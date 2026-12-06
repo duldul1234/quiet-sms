@@ -3,7 +3,7 @@
     android:id="@+id/toolbar"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@color/brand"
-    android:elevation="4dp"
+    android:background="@color/surface"
     android:minHeight="?android:attr/actionBarSize"
-    android:theme="@android:style/ThemeOverlay.Material.Dark.ActionBar" />
+    android:theme="@style/ToolbarTheme"
+    android:titleTextAppearance="@style/ToolbarTitle" />

@@ -3,6 +3,7 @@ package dev.quietsms
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Color
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -13,6 +14,7 @@ import android.os.SystemClock
 import android.view.View
 import android.view.Window
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.Toolbar
 
@@ -37,23 +39,33 @@ object AppLock {
 /** Edge-to-edge drawing with explicit insets (works on Android 15+ without the deprecated opt-out). */
 object EdgeToEdge {
     @Suppress("DEPRECATION")
-    fun enable(window: Window) {
+    fun enable(window: Window, night: Boolean) {
         if (Build.VERSION.SDK_INT >= 30) {
             window.setDecorFitsSystemWindows(false)
         } else {
-            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+            var flags = window.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
                 View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            if (!night) flags = flags or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+            if (!night && Build.VERSION.SDK_INT >= 29) flags = flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            window.decorView.systemUiVisibility = flags
         }
         window.statusBarColor = Color.TRANSPARENT
         // Below API 29 there is no automatic nav-bar contrast scrim, so keep the default opaque bar there.
         if (Build.VERSION.SDK_INT >= 29) window.navigationBarColor = Color.TRANSPARENT
     }
 
-    /** Pads [top] by the status bar, and [bottom] by the navigation bar or keyboard, whichever is taller. */
+    /** Dark status/nav icons on the light theme (API 30+; call after setContentView). */
+    fun lightBars(window: Window, night: Boolean) {
+        if (Build.VERSION.SDK_INT < 30 || night) return
+        val both = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.insetsController?.setSystemBarsAppearance(both, both)
+    }
+
+    /** Pads [top] by the status bar, and each of [bottoms] by the navigation bar or keyboard, whichever is taller. */
     @Suppress("DEPRECATION")
-    fun apply(root: View, top: View, bottom: View) {
+    fun apply(root: View, top: View, bottoms: List<View>) {
         val top0 = top.paddingTop
-        val bottom0 = bottom.paddingBottom
+        val bottom0 = bottoms.map { it.paddingBottom }
         root.setOnApplyWindowInsetsListener { _, insets ->
             val t: Int
             val b: Int
@@ -67,7 +79,7 @@ object EdgeToEdge {
                 b = insets.systemWindowInsetBottom
             }
             top.setPadding(top.paddingLeft, top0 + t, top.paddingRight, top.paddingBottom)
-            bottom.setPadding(bottom.paddingLeft, bottom.paddingTop, bottom.paddingRight, bottom0 + b)
+            bottoms.forEachIndexed { i, v -> v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, bottom0[i] + b) }
             insets
         }
         root.requestApplyInsets()
@@ -83,14 +95,18 @@ abstract class BaseActivity : Activity() {
         super.onCreate(savedInstanceState)
         settings = Settings(this)
         if (settings.secureScreen) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        EdgeToEdge.enable(window)
+        EdgeToEdge.enable(window, isNight())
     }
 
+    protected fun isNight() =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
     /** Call after setContentView. Layouts include @layout/toolbar and have a root with id "root". */
-    protected fun setupChrome(bottomViewId: Int) {
+    protected fun setupChrome(vararg bottomViewIds: Int) {
         val toolbar = findViewById<Toolbar>(R.id.toolbar)
         setActionBar(toolbar)
-        EdgeToEdge.apply(findViewById(R.id.root), toolbar, findViewById(bottomViewId))
+        EdgeToEdge.lightBars(window, isNight())
+        EdgeToEdge.apply(findViewById(R.id.root), toolbar, bottomViewIds.map { findViewById<View>(it) })
     }
 
     override fun onStart() {

@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="brand">#1F6F5C</color>
-    <color name="brand_dark">#17574A</color>
-    <color name="accent_text">#1F6F5C</color>
-    <color name="icon_bg">#1F6F5C</color>
-    <color name="bubble_in">#ECEFEE</color>
-    <color name="bubble_out">#D3EDE4</color>
-    <color name="chip_on">#D3EDE4</color>
+    <color name="brand">#0B57D0</color>
+    <color name="brand_dark">#0842A0</color>
+    <color name="accent_text">#0B57D0</color>
+    <color name="icon_bg">#0B57D0</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="surface_variant">#EEF2F9</color>
+    <color name="bubble_in">#EEF2F9</color>
+    <color name="bubble_out">#D3E3FD</color>
+    <color name="chip_on">#D3E3FD</color>
     <color name="chip_stroke">#33000000</color>
+    <color name="container">#D3E3FD</color>
+    <color name="on_container">#041E49</color>
 </resources>

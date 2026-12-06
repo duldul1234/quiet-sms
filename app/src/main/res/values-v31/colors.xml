@@ -4,7 +4,11 @@
     <color name="brand">@android:color/system_accent1_600</color>
     <color name="brand_dark">@android:color/system_accent1_700</color>
     <color name="accent_text">@android:color/system_accent1_600</color>
-    <color name="bubble_in">@android:color/system_neutral2_100</color>
+    <color name="surface">@android:color/system_neutral1_10</color>
+    <color name="surface_variant">@android:color/system_neutral2_50</color>
+    <color name="bubble_in">@android:color/system_neutral2_50</color>
     <color name="bubble_out">@android:color/system_accent1_100</color>
     <color name="chip_on">@android:color/system_accent1_100</color>
+    <color name="container">@android:color/system_accent1_100</color>
+    <color name="on_container">@android:color/system_accent1_900</color>
 </resources>

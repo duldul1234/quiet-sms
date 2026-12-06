@@ -90,6 +90,15 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 android:text="Enable dual-SIM labels and SIM choice" />
+
+            <!-- Diagnostics -->
+            <TextView style="@style/SectionHeader" android:text="Diagnostics" />
+            <TextView
+                android:id="@+id/diag"
+                style="@style/Hint"
+                android:paddingTop="8dp"
+                android:text="Checking…"
+                android:textIsSelectable="true" />
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

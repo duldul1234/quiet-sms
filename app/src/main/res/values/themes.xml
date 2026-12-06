@@ -7,9 +7,18 @@
         <item name="android:colorPrimaryDark">@color/brand_dark</item>
         <item name="android:colorAccent">@color/accent_text</item>
         <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">@color/surface</item>
+        <item name="android:colorBackground">@color/surface</item>
+        <item name="android:windowLightStatusBar">true</item>
     </style>
 
     <style name="AppTheme" parent="Base.AppTheme" />
+
+    <style name="ToolbarTheme" parent="@android:style/ThemeOverlay.Material.Light" />
+
+    <style name="ToolbarTitle" parent="@android:style/TextAppearance.Material.Widget.Toolbar.Title">
+        <item name="android:textSize">22sp</item>
+    </style>
 
     <style name="SectionHeader">
         <item name="android:layout_width">match_parent</item>

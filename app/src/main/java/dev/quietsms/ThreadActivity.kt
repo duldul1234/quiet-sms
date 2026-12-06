@@ -29,8 +29,9 @@ class ThreadActivity : BaseActivity() {
     private lateinit var list: ListView
     private lateinit var input: EditText
     private lateinit var simButton: Button
+    private lateinit var recipient: EditText
     @Volatile private var threadIds = LongArray(0)
-    private var address = ""
+    @Volatile private var address = ""
     private var subs: List<SubscriptionInfo> = emptyList()
     private val adapter = MsgAdapter()
     private val handler = Handler(Looper.getMainLooper())
@@ -47,6 +48,7 @@ class ThreadActivity : BaseActivity() {
         list = findViewById(R.id.list)
         input = findViewById(R.id.input)
         simButton = findViewById(R.id.sim)
+        recipient = findViewById(R.id.recipient)
 
         address = intent.getStringExtra("address").orEmpty()
         threadIds = intent.getLongArrayExtra("thread_ids") ?: LongArray(0)
@@ -57,14 +59,21 @@ class ThreadActivity : BaseActivity() {
         intent.getStringExtra("sms_body")?.let { input.setText(it) }
 
         // Alphanumeric senders can't receive replies, so hide the composer for them.
-        val business = Sender.isBusiness(address)
+        val business = address.isNotEmpty() && Sender.isBusiness(address)
         findViewById<View>(R.id.composer).visibility = if (business) View.GONE else View.VISIBLE
         setupChrome(if (business) R.id.list else R.id.composer)
         actionBar?.setDisplayHomeAsUpEnabled(true)
-        title = Sender.display(address)
-        SmsRepo.io.execute {
-            val name = Contacts.label(this, address)
-            runOnUiThread { title = name }
+        if (address.isEmpty()) {
+            // "Start chat": ask for the number first.
+            title = "New message"
+            recipient.visibility = View.VISIBLE
+            recipient.requestFocus()
+        } else {
+            title = Sender.display(address)
+            SmsRepo.reader.execute {
+                val name = Contacts.label(this, address)
+                runOnUiThread { title = name }
+            }
         }
 
         list.adapter = adapter
@@ -75,10 +84,18 @@ class ThreadActivity : BaseActivity() {
         updateSimButton()
         simButton.setOnClickListener { cycleSim() }
 
-        findViewById<Button>(R.id.send).setOnClickListener {
+        findViewById<View>(R.id.send).setOnClickListener {
             val text = input.text.toString().trim()
-            if (text.isEmpty() || address.isEmpty()) return@setOnClickListener
+            if (text.isEmpty()) return@setOnClickListener
             if (!SmsRepo.isDefault(this)) { toast("Set Quiet SMS as the default SMS app first"); return@setOnClickListener }
+            if (address.isEmpty()) {
+                val to = recipient.text.toString().filter { it.isDigit() || it == '+' }
+                if (to.count { it.isDigit() } < 3) { toast("Enter a phone number"); return@setOnClickListener }
+                address = to
+                recipient.visibility = View.GONE
+                title = Sender.display(address)
+                invalidateOptionsMenu()
+            }
             input.setText("")
             val subId = settings.sendSubId
             SmsRepo.io.execute {
@@ -103,7 +120,8 @@ class ThreadActivity : BaseActivity() {
 
     private fun load() {
         if (checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return
-        SmsRepo.io.execute {
+        if (address.isEmpty() && threadIds.isEmpty()) return
+        SmsRepo.reader.execute {
             if (threadIds.isEmpty() && address.isNotEmpty()) threadIds = SmsRepo.threadIdsFor(this, address)
             val msgs = SmsRepo.messages(this, threadIds)
             // Self-limiting: once marked read, the next reload finds nothing unread and writes nothing.
@@ -161,8 +179,10 @@ class ThreadActivity : BaseActivity() {
     }
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
-        menu.findItem(10)?.title = muteTitle()
-        menu.findItem(12)?.title = keepTitle()
+        val hasSender = address.isNotEmpty()
+        menu.findItem(10)?.apply { title = muteTitle(); isVisible = hasSender }
+        menu.findItem(12)?.apply { title = keepTitle(); isVisible = hasSender }
+        menu.findItem(11)?.isVisible = hasSender
         return true
     }
 
@@ -204,6 +224,10 @@ class ThreadActivity : BaseActivity() {
             val m = items[position]
             val incoming = m.type == Sms.MESSAGE_TYPE_INBOX
             v.gravity = if (incoming) Gravity.START else Gravity.END
+            val day = v.findViewById<TextView>(R.id.day)
+            val newDay = position == 0 || !Fmt.sameDay(items[position - 1].date, m.date)
+            day.visibility = if (newDay) View.VISIBLE else View.GONE
+            if (newDay) day.text = Fmt.day(this@ThreadActivity, m.date)
             val body = v.findViewById<TextView>(R.id.body)
             body.text = m.body
             body.setBackgroundResource(if (incoming) R.drawable.bubble_in else R.drawable.bubble_out)
@@ -213,7 +237,7 @@ class ThreadActivity : BaseActivity() {
                 Sms.MESSAGE_TYPE_OUTBOX, Sms.MESSAGE_TYPE_QUEUED -> "  ·  Sending…"
                 else -> ""
             }
-            v.findViewById<TextView>(R.id.meta).text = Fmt.date(this@ThreadActivity, m.date) + sim + status
+            v.findViewById<TextView>(R.id.meta).text = Fmt.time(this@ThreadActivity, m.date) + sim + status
             return v
         }
     }

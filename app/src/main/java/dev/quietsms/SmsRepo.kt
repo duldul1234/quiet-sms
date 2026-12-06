@@ -1,11 +1,13 @@
 package dev.quietsms
 
 import android.app.PendingIntent
+import android.app.role.RoleManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Telephony
 import android.provider.Telephony.Sms
 import android.telephony.SmsManager
@@ -37,8 +39,16 @@ class SearchHit(val address: String, val body: String, val date: Long)
 
 /** All access to the system SMS store. Only the default SMS app may write. */
 object SmsRepo {
+    /** Writes and heavy scans (cleanup, bulk delete, export). */
     val io: ExecutorService = Executors.newSingleThreadExecutor()
+    /** Screen loads only, so the UI never waits behind a cleanup. */
+    val reader: ExecutorService = Executors.newSingleThreadExecutor()
     const val THREAD_LIMIT = 500
+
+    /** Last loaded inbox, kept for the life of the process so reopening the list is instant. */
+    @Volatile var cache: List<Conversation>? = null
+    @Volatile var lastLoadMs = 0L
+    @Volatile var lastLoadPath = "not loaded yet"
 
     private val URI: Uri = Sms.CONTENT_URI
     private val THREADS_URI: Uri = Uri.parse("content://mms-sms/conversations?simple=true")
@@ -46,17 +56,32 @@ object SmsRepo {
     private const val HOUR = 3_600_000L
     private const val DAY = 24 * HOUR
 
-    fun isDefault(ctx: Context) = Telephony.Sms.getDefaultSmsPackage(ctx) == ctx.packageName
+    /** SQL for "business sender": any letter in the address, or a short code. Mirrors [Sender.isBusiness]. */
+    private val BIZ = "(${Sms.ADDRESS} GLOB '*[A-Za-z]*' OR length(${Sms.ADDRESS}) <= 6)"
+
+    /** Role check first (reliable on Android 10+), then the legacy API. */
+    fun isDefault(ctx: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val rm = ctx.getSystemService(RoleManager::class.java)
+            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_SMS) && rm.isRoleHeld(RoleManager.ROLE_SMS)) return true
+        }
+        return Telephony.Sms.getDefaultSmsPackage(ctx) == ctx.packageName
+    }
 
     // ---------------------------------------------------------------- conversations
 
     /** Conversations grouped by sender key, newest first. Uses the small threads table; falls back to a full scan. */
-    fun conversations(ctx: Context, settings: Settings): List<Conversation> =
-        try {
-            conversationsFast(ctx, settings)
+    fun conversations(ctx: Context, settings: Settings): List<Conversation> {
+        val t0 = SystemClock.elapsedRealtime()
+        val result = try {
+            conversationsFast(ctx, settings).also { lastLoadPath = "threads table" }
         } catch (e: Exception) {
-            conversationsSlow(ctx, settings)
+            conversationsSlow(ctx, settings).also { lastLoadPath = "full scan fallback (${e.javaClass.simpleName})" }
         }
+        lastLoadMs = SystemClock.elapsedRealtime() - t0
+        cache = result
+        return result
+    }
 
     private fun canonical(ctx: Context): Map<Long, String> {
         val m = HashMap<Long, String>()
@@ -161,6 +186,9 @@ object SmsRepo {
         ctx.contentResolver.update(URI, v, "${inThreads(threadIds)} AND ${Sms.READ} = 0", null)
     }
 
+    fun totalCount(ctx: Context): Int =
+        ctx.contentResolver.query(URI, arrayOf(Sms._ID), null, null, null)?.use { it.count } ?: 0
+
     // ---------------------------------------------------------------- write
 
     fun insertIncoming(ctx: Context, address: String, body: String, sentAt: Long, subId: Int, sc: String?, read: Boolean): Uri? {
@@ -231,37 +259,95 @@ object SmsRepo {
         return n
     }
 
+    // ---------------------------------------------------------------- bulk delete (single SQL statements)
+
+    enum class Bulk {
+        BUSINESS_OLD, BUSINESS_DAY, BUSINESS_ALL, EVERYTHING_30;
+
+        fun label(s: Settings): String = when (this) {
+            BUSINESS_OLD -> "Business messages older than ${bizDays(s)} days"
+            BUSINESS_DAY -> "Business messages older than 1 day"
+            BUSINESS_ALL -> "All business messages"
+            EVERYTHING_30 -> "Everything older than 30 days"
+        }
+    }
+
+    private fun bizDays(s: Settings) = if (s.businessDays > 0) s.businessDays else 7
+
+    /** " AND thread_id NOT IN (...)" for kept senders, or "" when nothing is kept. */
+    private fun keptExclusion(ctx: Context, s: Settings): String {
+        if (s.keptKeys.isEmpty()) return ""
+        val ids = conversations(ctx, s).filter { it.kept }.flatMap { it.threadIds }
+        return if (ids.isEmpty()) "" else " AND ${Sms.THREAD_ID} NOT IN (${ids.joinToString(",")})"
+    }
+
+    private fun bulkWhere(ctx: Context, s: Settings, kind: Bulk): Pair<String, Array<String>?> {
+        val now = System.currentTimeMillis()
+        val base = "${Sms.LOCKED} = 0" + keptExclusion(ctx, s)
+        return when (kind) {
+            Bulk.BUSINESS_OLD -> "$BIZ AND ${Sms.DATE} < ? AND $base" to arrayOf((now - bizDays(s) * DAY).toString())
+            Bulk.BUSINESS_DAY -> "$BIZ AND ${Sms.DATE} < ? AND $base" to arrayOf((now - DAY).toString())
+            Bulk.BUSINESS_ALL -> "$BIZ AND $base" to null
+            Bulk.EVERYTHING_30 -> "${Sms.DATE} < ? AND $base" to arrayOf((now - 30 * DAY).toString())
+        }
+    }
+
+    private fun count(ctx: Context, where: String, args: Array<String>?): Int =
+        ctx.contentResolver.query(URI, arrayOf(Sms._ID), where, args, null)?.use { it.count } ?: 0
+
+    fun bulkCount(ctx: Context, s: Settings, kind: Bulk): Int {
+        val (w, a) = bulkWhere(ctx, s, kind)
+        return count(ctx, w, a)
+    }
+
+    fun bulkDelete(ctx: Context, s: Settings, kind: Bulk): Int {
+        if (!isDefault(ctx)) return 0
+        val (w, a) = bulkWhere(ctx, s, kind)
+        val n = ctx.contentResolver.delete(URI, w, a)
+        s.recordDeleted(n)
+        return n
+    }
+
     // ---------------------------------------------------------------- retention
 
-    /** Ids of messages past their retention. Kept senders and locked messages are never included. */
-    fun findExpired(ctx: Context, s: Settings): List<Long> {
-        val limits = listOf(s.businessDays * DAY, s.otpHours * HOUR, s.personalDays * DAY).filter { it > 0 }
-        if (limits.isEmpty()) return emptyList()
-        val kept = s.keptKeys
+    private class Plan(val bizWhere: String?, val bizArgs: Array<String>?, val personalWhere: String?, val personalArgs: Array<String>?, val otpIds: List<Long>)
+
+    /** Retention rules as SQL deletes, plus a regex scan limited to the recent OTP window. */
+    private fun plan(ctx: Context, s: Settings): Plan {
         val now = System.currentTimeMillis()
-        val ids = ArrayList<Long>()
-        ctx.contentResolver.query(
-            URI, arrayOf(Sms._ID, Sms.ADDRESS, Sms.BODY, Sms.DATE),
-            "${Sms.DATE} < ? AND ${Sms.LOCKED} = 0", arrayOf((now - limits.min()).toString()), null
-        )?.use { c ->
-            while (c.moveToNext()) {
-                val address = c.getString(1)
-                if (Sender.key(address) in kept) continue
-                val business = Sender.isBusiness(address)
-                val limit = when {
-                    business && s.otpHours > 0 && Otp.find(c.getString(2)) != null -> s.otpHours * HOUR
-                    business -> s.businessDays * DAY
-                    else -> s.personalDays * DAY
-                }
-                if (limit > 0 && c.getLong(3) < now - limit) ids.add(c.getLong(0))
+        val base = "${Sms.LOCKED} = 0" + keptExclusion(ctx, s)
+        val bizCut = if (s.businessDays > 0) now - s.businessDays * DAY else null
+        val bizWhere = bizCut?.let { "$BIZ AND ${Sms.DATE} < ? AND $base" }
+        val bizArgs = bizCut?.let { arrayOf(it.toString()) }
+        val personalWhere = if (s.personalDays > 0) "NOT $BIZ AND ${Sms.DATE} < ? AND $base" else null
+        val personalArgs = if (s.personalDays > 0) arrayOf((now - s.personalDays * DAY).toString()) else null
+        val otpIds = ArrayList<Long>()
+        if (s.otpHours > 0) {
+            val otpCut = now - s.otpHours * HOUR
+            val lower = bizCut ?: 0L
+            if (otpCut > lower) {
+                ctx.contentResolver.query(
+                    URI, arrayOf(Sms._ID, Sms.BODY),
+                    "$BIZ AND ${Sms.DATE} < ? AND ${Sms.DATE} >= ? AND $base", arrayOf(otpCut.toString(), lower.toString()), null
+                )?.use { c -> while (c.moveToNext()) if (Otp.find(c.getString(1)) != null) otpIds.add(c.getLong(0)) }
             }
         }
-        return ids
+        return Plan(bizWhere, bizArgs, personalWhere, personalArgs, otpIds)
+    }
+
+    /** How many messages [cleanup] would delete right now. */
+    fun cleanupCount(ctx: Context, s: Settings): Int {
+        val p = plan(ctx, s)
+        return (p.bizWhere?.let { count(ctx, it, p.bizArgs) } ?: 0) +
+            (p.personalWhere?.let { count(ctx, it, p.personalArgs) } ?: 0) + p.otpIds.size
     }
 
     fun cleanup(ctx: Context, s: Settings): Int {
         if (!isDefault(ctx)) return 0
-        val n = deleteIds(ctx, findExpired(ctx, s))
+        val p = plan(ctx, s)
+        var n = deleteIds(ctx, p.otpIds)
+        p.bizWhere?.let { n += ctx.contentResolver.delete(URI, it, p.bizArgs) }
+        p.personalWhere?.let { n += ctx.contentResolver.delete(URI, it, p.personalArgs) }
         s.recordCleanup(n)
         return n
     }
