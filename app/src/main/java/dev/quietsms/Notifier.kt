@@ -80,7 +80,9 @@ object Notifier {
             .putExtra("nid", nid)
         if (code != null) i.putExtra("code", code)
         if (uri != null) i.putExtra("uri", uri.toString())
-        val pi = PendingIntent.getBroadcast(ctx, nid, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        // Distinct request code per button (actions already differ; this keeps them independent regardless).
+        val reqCode = nid * 31 + act.hashCode()
+        val pi = PendingIntent.getBroadcast(ctx, reqCode, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return Notification.Action.Builder(null as Icon?, label, pi).build()
     }
 
@@ -114,9 +116,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
             COPY_DELETE -> {
                 intent.getStringExtra("code")?.let { Clip.copy(ctx, it, sensitive = true) }
                 val uri = intent.getStringExtra("uri")?.let(Uri::parse) ?: return
-                background { if (SmsRepo.isDefault(ctx)) ctx.contentResolver.delete(uri, null, null) }
+                background { if (SmsRepo.isDefault(ctx)) ctx.contentResolver.delete(uri, null, null); SmsRepo.cache = null }
             }
-            MARK_READ -> background { SmsRepo.markRead(ctx, SmsRepo.threadIdsFor(ctx, address)) }
+            MARK_READ -> background { SmsRepo.markRead(ctx, SmsRepo.threadIdsFor(ctx, address)); SmsRepo.cache = null }
             MUTE -> {
                 Settings(ctx).setSilenced(address, true)
                 Toast.makeText(ctx, "Muted ${Sender.display(address)}", Toast.LENGTH_SHORT).show()

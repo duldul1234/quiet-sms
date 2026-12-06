@@ -59,7 +59,9 @@ object SmsRepo {
     private const val DAY = 24 * HOUR
 
     /** SQL for "business sender": any letter in the address, or a short code. Mirrors [Sender.isBusiness]. */
-    private val BIZ = "(${Sms.ADDRESS} GLOB '*[A-Za-z]*' OR length(${Sms.ADDRESS}) <= 6)"
+    /** Address without '+', spaces or dashes, so the SQL counts digits the way [Sender.isBusiness] does. */
+    private val DIGITS_ONLY = "replace(replace(replace(trim(${Sms.ADDRESS}), '+', ''), ' ', ''), '-', '')"
+    private val BIZ = "(${Sms.ADDRESS} GLOB '*[A-Za-z]*' OR (length($DIGITS_ONLY) BETWEEN 1 AND 6))"
 
     /** Role check first (reliable on Android 10+), then the legacy API. */
     fun isDefault(ctx: Context): Boolean {
@@ -315,6 +317,7 @@ object SmsRepo {
                 progress(processed, total)
             }
         }
+        if (deleted > 0) cache = null
         return deleted
     }
 
@@ -433,6 +436,7 @@ object SmsRepo {
         if (!isDefault(ctx)) return 0
         val n = execute(ctx, planCleanup(ctx, s), cancelled = cancelled)
         s.recordCleanup(n)
+        cache = null
         return n
     }
 

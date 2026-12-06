@@ -229,10 +229,14 @@ class ThreadActivity : BaseActivity() {
     /** Deletes this conversation in batches on the write thread (big business threads can hold many thousands). */
     private fun deleteConversationInBackground() {
         val ids = threadIds
+        val addr = address
         val app = applicationContext
         SmsRepo.io.execute {
-            val n = SmsRepo.execute(app, SmsRepo.planThreads(app, ids))
+            // Opened from a notification, ids may not be resolved yet: look them up here instead of deleting nothing.
+            val targetIds = if (ids.isNotEmpty()) ids else SmsRepo.threadIdsFor(app, addr)
+            val n = SmsRepo.execute(app, SmsRepo.planThreads(app, targetIds))
             Settings(app).recordDeleted(n)
+            SmsRepo.cache = null
         }
     }
 

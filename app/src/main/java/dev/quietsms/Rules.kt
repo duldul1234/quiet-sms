@@ -48,20 +48,27 @@ object Otp {
     // "123456", "1234", or split "123 456" / "123-456".
     private val candidate = Regex("(?<![\\d.,/:])(\\d{3}[ -]\\d{3}|\\d{4,8})(?!\\d|[.,/:-]\\d)")
     private const val MAX_DISTANCE = 60
+    /** Ranking handicap for non-6-digit codes: most OTPs are 6 digits, while 4-digit numbers are often card/account tails. */
+    private const val NON_SIX_PENALTY = 20
+
+    // Card/account/reference/amount labels directly before a number (word-bounded, so "users" or "hours" don't match "rs").
+    private val labelBefore = Regex(
+        "(?:\\b(?:ending(?: in| with)?|card(?: no\\.?)?|a/c(?: no\\.?)?|acct|account(?: no\\.?)?|no\\.?|ref(?: no\\.?)?|utr|rs\\.?|inr|aed|usd)|₹)[\\s:#.*-]*$",
+        RegexOption.IGNORE_CASE
+    )
 
     fun find(body: String?): String? {
         if (body.isNullOrEmpty()) return null
         val keys = keyword.findAll(body).map { it.range }.toList()
         if (keys.isEmpty()) return null
         var best: String? = null
-        var bestDistance = Int.MAX_VALUE
+        var bestScore = Int.MAX_VALUE
         for (m in candidate.findAll(body)) {
             val s = m.range.first
             val prev = if (s > 0) body[s - 1] else ' '
             if (prev == 'x' || prev == 'X' || prev == '*') continue              // masked account "XX1234"
             if (prev == '-' && s > 1 && body[s - 2].isDigit()) continue          // dates "06-12-2026"
-            val before = body.substring(maxOf(0, s - 6), s).lowercase()
-            if ("rs" in before || "inr" in before || '₹' in before || "a/c" in before) continue
+            if (labelBefore.containsMatchIn(body.substring(maxOf(0, s - 16), s))) continue // "card ending 4321", "Rs. 1499"
             val distance = keys.minOf { k ->
                 when {
                     s > k.last -> s - k.last
@@ -69,12 +76,15 @@ object Otp {
                     else -> 0
                 }
             }
-            if (distance < bestDistance) {
-                bestDistance = distance
-                best = m.value.filter { it.isDigit() }
+            if (distance > MAX_DISTANCE) continue
+            val digits = m.value.filter { it.isDigit() }
+            val score = distance + if (digits.length == 6) 0 else NON_SIX_PENALTY
+            if (score < bestScore) {
+                bestScore = score
+                best = digits
             }
         }
-        return if (bestDistance <= MAX_DISTANCE) best else null
+        return best
     }
 }
 

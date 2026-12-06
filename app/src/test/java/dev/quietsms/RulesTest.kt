@@ -27,6 +27,12 @@ class OtpTest {
     @Test fun skipsAmountBeforeCode() = assertEquals("7731", otp("OTP for payment of Rs. 1499 at SHOP is 7731"))
     @Test fun skipsRupeeSymbol() = assertEquals("903311", otp("Use OTP 903311 to pay ₹2500 to MERCHANT"))
 
+    @Test fun skipsCardEnding() = assertEquals("892341", otp("OTP for txn of Rs.1,500.00 on card ending 4321 is 892341"))
+    @Test fun skipsMaskedAccountAndInr() = assertEquals("481920", otp("A/c XX1234 debited for INR 2500. Use OTP 481920 to confirm"))
+    @Test fun fourDigitAlone() = assertEquals("4512", otp("Your verification code is 4512"))
+    @Test fun prefersSixDigit() = assertEquals("663412", otp("Txn 4417 at STORE: your OTP is 663412"))
+    @Test fun wordEndingInRsIsNotAmount() = assertEquals("551208", otp("Dear users, 551208 is your OTP"))
+
     @Test fun noKeywordNoOtp() = assertNull(otp("Your a/c XX9876 is credited with INR 2,500.00 on 06-Dec."))
     @Test fun loginAlertIsNotOtp() = assertNull(otp("Login alert: new login to your account on 06/12/2026 10:30"))
     @Test fun promoCodeWithoutDigits() = assertNull(otp("Use code SAVE20 to get 20% off today"))

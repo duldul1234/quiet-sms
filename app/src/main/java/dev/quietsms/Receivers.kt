@@ -120,7 +120,7 @@ class HeadlessSmsSendService : Service() {
     }
 }
 
-/** Daily cleanup, only while the phone is idle and charging, so it costs effectively no battery. */
+/** Daily cleanup while the phone is idle (screen off, unused). Batched and interruptible, so the cost is tiny. */
 class CleanupJob : JobService() {
     @Volatile private var stopped = false
 
@@ -139,15 +139,17 @@ class CleanupJob : JobService() {
     }
 
     companion object {
-        private const val ID = 1
+        // ID 1 required charging + idle, which rarely coincide; ID 2 needs idle only (screen off, phone unused).
+        private const val OLD_ID = 1
+        private const val ID = 2
 
         fun schedule(ctx: Context) {
             val js = ctx.getSystemService(JobScheduler::class.java)
+            if (js.getPendingJob(OLD_ID) != null) js.cancel(OLD_ID)
             if (js.getPendingJob(ID) != null) return
             js.schedule(
                 JobInfo.Builder(ID, ComponentName(ctx, CleanupJob::class.java))
                     .setPeriodic(TimeUnit.DAYS.toMillis(1))
-                    .setRequiresCharging(true)
                     .setRequiresDeviceIdle(true)
                     .setPersisted(true)
                     .build()

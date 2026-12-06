@@ -29,7 +29,7 @@ No internet permission, no background service, no analytics.
 
 **Cleanup**
 - Business > 7 days, OTPs > 24 h, personal never (all configurable).
-- Runs once a day, only while idle + charging. Kept senders and locked messages are never deleted.
+- Runs once a day while the phone is idle (screen off, unused), in small interruptible batches. Kept senders and locked messages are never deleted.
 - On first launch as default app, offers to clear the existing backlog.
 - Delete in bulk (old business, all business, everything > 30 days, spam). Large deletes run in batches of 2,000 with a progress bar and Stop; running again continues.
 - Settings shows the last cleanup and running totals.

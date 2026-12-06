@@ -438,22 +438,32 @@ class MainActivity : BaseActivity() {
         override fun getItem(position: Int) = items[position]
         override fun getItemId(position: Int) = position.toLong()
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-            val v = convertView ?: layoutInflater.inflate(R.layout.item_conversation, parent, false)
+            val v = convertView ?: layoutInflater.inflate(R.layout.item_conversation, parent, false).also { it.tag = Holder(it) }
+            val h = v.tag as Holder
             val c = items[position]
             val unread = c.unread > 0
-            Avatar.bind(v.findViewById(R.id.avatar), c.key, c.displayName)
-            val title = v.findViewById<TextView>(R.id.title)
-            title.text = c.displayName
-            title.setTypeface(null, if (unread) Typeface.BOLD else Typeface.NORMAL)
-            val snippet = v.findViewById<TextView>(R.id.snippet)
-            snippet.text = c.snippet
-            snippet.setTypeface(null, if (unread) Typeface.BOLD else Typeface.NORMAL)
-            v.findViewById<TextView>(R.id.date).text = Fmt.date(this@MainActivity, c.date)
-            v.findViewById<TextView>(R.id.muted).text =
-                (if (settings.isBlocked(c.address)) "🚫" else "") + (if (c.kept) "🔒" else "") + (if (c.silenced) "🔕" else "")
-            v.findViewById<View>(R.id.unread_dot).visibility = if (unread) View.VISIBLE else View.GONE
+            val style = if (unread) Typeface.BOLD else Typeface.NORMAL
+            Avatar.bind(h.avatar, c.key, c.displayName)
+            h.title.text = c.displayName
+            h.title.setTypeface(null, style)
+            h.snippet.text = c.snippet
+            h.snippet.setTypeface(null, style)
+            h.date.text = Fmt.date(this@MainActivity, c.date)
+            // Read mute/keep/block live from settings so toggles show immediately, even on a cached list.
+            h.muted.text = (if (settings.isBlocked(c.address)) "🚫" else "") +
+                (if (settings.isKept(c.address)) "🔒" else "") + (if (settings.isSilenced(c.address)) "🔕" else "")
+            h.unreadDot.visibility = if (unread) View.VISIBLE else View.GONE
             return v
         }
+    }
+
+    private class Holder(v: View) {
+        val avatar: TextView = v.findViewById(R.id.avatar)
+        val title: TextView = v.findViewById(R.id.title)
+        val snippet: TextView = v.findViewById(R.id.snippet)
+        val date: TextView = v.findViewById(R.id.date)
+        val muted: TextView = v.findViewById(R.id.muted)
+        val unreadDot: View = v.findViewById(R.id.unread_dot)
     }
 
     companion object {
