@@ -123,6 +123,14 @@
                     android:text="Share diagnostics" />
 
                 <Button
+                    android:id="@+id/analyze"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="Analyze storage" />
+
+                <Button
                     android:id="@+id/clear_diag"
                     style="?android:attr/borderlessButtonStyle"
                     android:layout_width="wrap_content"

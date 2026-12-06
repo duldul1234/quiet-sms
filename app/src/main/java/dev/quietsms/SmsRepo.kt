@@ -528,6 +528,71 @@ object SmsRepo {
         return n
     }
 
+    // ---------------------------------------------------------------- storage analysis (diagnostics)
+
+    /**
+     * One pass over the store: counts by age, sender type and message type, per-year counts, odd dates,
+     * and the 10 biggest conversations. Counts only — no text, numbers or sender IDs. Slow on huge stores.
+     */
+    fun profile(ctx: Context, progress: (Int) -> Unit = {}): String {
+        val now = System.currentTimeMillis()
+        val y2000 = 946_684_800_000L
+        val ages = linkedMapOf("≤1 day" to 0, "1–7 days" to 0, "7–30 days" to 0, "30–365 days" to 0, ">1 year" to 0,
+            "date in future (>1 day ahead)" to 0, "date missing/before 2000" to 0)
+        val years = java.util.TreeMap<Int, Int>()
+        var biz = 0; var personal = 0; var personalSmsInOut = 0
+        val types = java.util.TreeMap<Int, Int>()
+        var rows = 0
+        val t0 = SystemClock.elapsedRealtime()
+        ctx.contentResolver.query(URI, arrayOf(Sms.DATE, Sms.ADDRESS, Sms.TYPE), null, null, null)?.use { c ->
+            val cal = java.util.Calendar.getInstance()
+            while (c.moveToNext()) {
+                rows++
+                val d = c.getLong(0)
+                val age = now - d
+                val bucket = when {
+                    d < y2000 -> "date missing/before 2000"
+                    age < -DAY -> "date in future (>1 day ahead)"
+                    age <= DAY -> "≤1 day"
+                    age <= 7 * DAY -> "1–7 days"
+                    age <= 30 * DAY -> "7–30 days"
+                    age <= 365 * DAY -> "30–365 days"
+                    else -> ">1 year"
+                }
+                ages[bucket] = ages.getValue(bucket) + 1
+                if (d >= y2000 && age >= -DAY) { cal.timeInMillis = d; val y = cal.get(java.util.Calendar.YEAR); years[y] = (years[y] ?: 0) + 1 }
+                val t = c.getInt(2)
+                types[t] = (types[t] ?: 0) + 1
+                if (Sender.isBusiness(c.getString(1))) biz++ else {
+                    personal++
+                    if (t == Sms.MESSAGE_TYPE_INBOX || t == Sms.MESSAGE_TYPE_SENT) personalSmsInOut++
+                }
+                if (rows % 50_000 == 0) progress(rows)
+            }
+        }
+        val scanMs = SystemClock.elapsedRealtime() - t0
+        val top = ArrayList<Pair<Int, String>>()
+        try {
+            val addrs = canonical(ctx)
+            ctx.contentResolver.query(THREADS_URI, arrayOf("message_count", "recipient_ids"), null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val a = firstRecipient(c.getString(1), addrs)
+                    top += c.getInt(0) to (if (Sender.isBusiness(a)) "business" else "personal")
+                }
+            }
+        } catch (e: Exception) { Diag.error("profile threads", e) }
+        top.sortByDescending { it.first }
+        val typeNames = mapOf(1 to "received", 2 to "sent", 3 to "draft", 4 to "outbox", 5 to "failed", 6 to "queued")
+        return buildString {
+            appendLine("Storage analysis: $rows SMS rows read in ${scanMs / 1000} s")
+            appendLine("  By age: " + ages.entries.joinToString("; ") { "${it.key} ${it.value}" })
+            appendLine("  By year: " + years.entries.joinToString("; ") { "${it.key} ${it.value}" })
+            appendLine("  Senders: business $biz, personal $personal (personal sent/received = Fresh start backup size ≈ $personalSmsInOut)")
+            appendLine("  Types: " + types.entries.joinToString("; ") { "${typeNames[it.key] ?: "type ${it.key}"} ${it.value}" })
+            appendLine("  Conversations: ${top.size}; biggest: " + top.take(10).joinToString("; ") { "${it.first} (${it.second})" })
+        }
+    }
+
     // ---------------------------------------------------------------- fresh start (backup → clear store → restore)
     //
     // Deleting a huge backlog row by row can take days on some phones. Clearing Android's

@@ -319,7 +319,10 @@ class MainActivity : BaseActivity() {
     }
 
     private fun runBackup() {
-        val label = TextView(this).apply { text = "Backing up personal messages…"; setPadding(pad(), pad(), pad(), pad()) }
+        val label = TextView(this).apply {
+            text = "Backing up personal messages…\nThis reads every message on the phone, so it can take a few minutes before the count starts moving."
+            setPadding(pad(), pad(), pad(), pad())
+        }
         val dialog = AlertDialog.Builder(this).setView(label).setCancelable(false).show()
         SmsRepo.io.execute {
             val n = try {
@@ -337,10 +340,13 @@ class MainActivity : BaseActivity() {
     }
 
     private fun showClearStorageSteps(n: Int) {
+        val erase = maxOf(0, settings.backupPreTotal - n)
         AlertDialog.Builder(this)
             .setTitle("Backed up $n messages")
             .setMessage(
-                "Now clear the SMS store:\n\n" +
+                "Kept: $n personal messages. Erased when you clear storage: about $erase messages " +
+                    "(business, OTPs, drafts, MMS). Check these numbers before going on.\n\n" +
+                    "Now clear the SMS store:\n\n" +
                     "1. Tap Open below. If it doesn't open, go to Settings → Apps → ⋮ Show system → \"Phone and Messaging Storage\".\n" +
                     "2. Storage → Clear storage (or Clear data).\n" +
                     "3. Come back to Quiet SMS. It will offer to restore your $n messages.\n\n" +

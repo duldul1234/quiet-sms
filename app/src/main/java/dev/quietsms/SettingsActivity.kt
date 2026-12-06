@@ -1,6 +1,7 @@
 package dev.quietsms
 
 import android.Manifest
+import android.app.AlertDialog
 import android.app.KeyguardManager
 import android.app.role.RoleManager
 import android.content.Intent
@@ -93,6 +94,27 @@ class SettingsActivity : BaseActivity() {
                             "Share diagnostics"
                         )
                     )
+                }
+            }.start()
+        }
+        val analyze = findViewById<Button>(R.id.analyze)
+        analyze.setOnClickListener {
+            analyze.isEnabled = false
+            analyze.text = "Analyzing…"
+            Toast.makeText(this, "Reading all messages. This can take a few minutes; you can leave this screen.", Toast.LENGTH_LONG).show()
+            val app = applicationContext
+            Thread {
+                val result = try {
+                    SmsRepo.profile(app) { n -> runOnUiThread { analyze.text = "Analyzing… $n" } }
+                } catch (e: Exception) { Diag.error("analyze storage", e); null }
+                result?.let { Diag.log(it.trimEnd()) }
+                runOnUiThread {
+                    analyze.isEnabled = true
+                    analyze.text = "Analyze storage"
+                    if (!isFinishing) AlertDialog.Builder(this)
+                        .setTitle("Storage analysis")
+                        .setMessage((result ?: "Analysis failed; see the log.") + "\nIt's also in Share diagnostics.")
+                        .setPositiveButton("OK", null).show()
                 }
             }.start()
         }
