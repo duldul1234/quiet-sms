@@ -172,6 +172,7 @@ class Settings(ctx: Context) {
     var backupCount by int("backup_count", 0)        // messages in the backup file, 0 = no backup
     var backupPreTotal by int("backup_pre_total", 0) // store size when the backup was made
     var restoredUpTo by int("restored_up_to", 0)     // lines restored so far (resumable)
+    var overnightJob by str("overnight_job", "")      // unfinished background delete to resume, "" = none
     var msPerRow by int("ms_per_row_v2", 0)          // measured delete cost (conversation-ordered), 0 = not measured yet
 
     fun isSilenced(address: String?): Boolean =

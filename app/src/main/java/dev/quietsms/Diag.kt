@@ -98,6 +98,10 @@ object Diag {
                 "kept ${s.keptKeys.size}, blocked ${s.blockedKeys.size}, discard spam ${s.discardSpam}")
             appendLine("Totals: deleted ${s.totalDeleted}, discarded ${s.totalDiscarded}, last cleanup ${s.lastCleanupCount}")
             appendLine("Fresh start backup: ${s.backupCount} messages, restored ${s.restoredUpTo}")
+            appendLine("Overnight: running=${OvernightDeleteService.running}, " +
+                (if (OvernightDeleteService.running) "${OvernightDeleteService.done} of ${OvernightDeleteService.total}, " +
+                    "${"%.2f".format(OvernightDeleteService.ratePerSec())}/s, " else "") +
+                "saved job=${s.overnightJob.ifEmpty { "none" }}; measured ${s.msPerRow} ms/row")
             appendLine()
             appendLine("---- log ----")
             append(log ?: "(empty)")

@@ -1,4 +1,4 @@
-package dev.quietsms
+﻿package dev.quietsms
 
 import android.Manifest
 import android.app.AlertDialog
@@ -251,13 +251,19 @@ class ThreadActivity : BaseActivity() {
         val ids = threadIds
         val addr = address
         val app = applicationContext
-        SmsRepo.io.execute {
-            // Opened from a notification, ids may not be resolved yet: look them up here instead of deleting nothing.
-            val targetIds = if (ids.isNotEmpty()) ids else SmsRepo.threadIdsFor(app, addr)
-            val n = SmsRepo.execute(app, SmsRepo.planThreads(app, targetIds))
-            Settings(app).recordDeleted(n)
+        val work = Runnable {
+            try {
+                // Opened from a notification, ids may not be resolved yet: look them up here instead of deleting nothing.
+                val targetIds = if (ids.isNotEmpty()) ids else SmsRepo.threadIdsFor(app, addr)
+                val n = SmsRepo.execute(app, SmsRepo.planThreads(app, targetIds))
+                Settings(app).recordDeleted(n)
+            } catch (e: Exception) {
+                Diag.error("delete conversation", e)
+            }
             SmsRepo.cache = null
         }
+        // During an overnight run the write thread is busy for hours: interleave with its batches instead of waiting.
+        if (OvernightDeleteService.running) Thread(work).start() else SmsRepo.bulk.execute(work)
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {

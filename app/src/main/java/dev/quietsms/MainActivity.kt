@@ -1,4 +1,4 @@
-package dev.quietsms
+﻿package dev.quietsms
 
 import android.Manifest
 import android.app.AlertDialog
@@ -46,7 +46,8 @@ class MainActivity : BaseActivity() {
         override fun onChange(selfChange: Boolean) {
             if (deleting) return // every batch fires a change; reload once at the end instead
             handler.removeCallbacks(reload)
-            handler.postDelayed(reload, 600) // debounce bulk deletes
+            // Overnight delete changes the store every few seconds: refresh rarely so new messages still show up.
+            handler.postDelayed(reload, if (OvernightDeleteService.running) 30_000L else 600L)
         }
     }
     private val chipIds = intArrayOf(R.id.filter_all, R.id.filter_personal, R.id.filter_otp, R.id.filter_business, R.id.filter_spam)
@@ -82,6 +83,7 @@ class MainActivity : BaseActivity() {
         findViewById<View>(R.id.fab).setOnClickListener { startActivity(Intent(this, ThreadActivity::class.java)) }
         banner.setOnClickListener { requestDefaultRole() }
         Notifier.ensureChannels(this)
+        OvernightDeleteService.ensureChannel(this)
         CleanupJob.schedule(this)
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -197,8 +199,9 @@ class MainActivity : BaseActivity() {
         detail: String = "Kept senders and locked messages are skipped. This cannot be undone.",
         planner: () -> SmsRepo.DeletePlan,
         isCleanup: Boolean = false,
+        overnightJob: String? = null,
     ) {
-        if (!requireDefault()) return
+        if (!requireDefault() || overnightBusy()) return
         val view = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -210,7 +213,7 @@ class MainActivity : BaseActivity() {
         // Cancellable: counting waits on the phone's database, which may be busy.
         val counting = AlertDialog.Builder(this).setView(view).setCancelable(false)
             .setNegativeButton("Cancel") { _, _ -> abandoned.set(true) }.show()
-        SmsRepo.io.execute {
+        SmsRepo.bulk.execute {
             val plan = try { Diag.timed("plan: $title") { planner() } } catch (e: Exception) { Diag.error("plan: $title", e); null }
             runOnUiThread {
                 if (isFinishing || abandoned.get()) return@runOnUiThread
@@ -220,15 +223,17 @@ class MainActivity : BaseActivity() {
                 // Estimate from this phone's measured speed (shown once something has been deleted before).
                 val estSecs = if (settings.msPerRow > 0) n.toLong() * settings.msPerRow / 1000 else -1L
                 val slow = estSecs > 3 * 3600
-                val estimate = if (estSecs < 0) "" else "\n\nEstimated time on this phone: ${eta(estSecs)}." +
-                    (if (slow) " It can run on the charger with the app open, and you can Stop and continue later. " +
-                        "Fresh start is faster if your phone allows clearing \"Phone and Messaging Storage\"." else "")
+                // Long jobs belong in the background service: offer it when slow (or unmeasured and large).
+                val offerOvernight = overnightJob != null && (slow || estSecs > 20 * 60 || (estSecs < 0 && n > 20_000))
+                val estimate = (if (estSecs < 0) "" else "\n\nEstimated time on this phone: ${eta(estSecs)}.") +
+                    (if (offerOvernight) "\n\nRun overnight keeps deleting in the background with the screen off " +
+                        "(best on the charger). You can stop and resume it any time." else "")
                 val b = AlertDialog.Builder(this)
                     .setTitle(title)
                     .setMessage("Delete $n messages? $detail$estimate")
-                    .setPositiveButton("Delete $n") { _, _ -> runDelete(plan!!, isCleanup) }
+                    .setPositiveButton(if (offerOvernight) "Delete now" else "Delete $n") { _, _ -> runDelete(plan!!, isCleanup) }
                     .setNegativeButton("Cancel", null)
-                if (slow) b.setNeutralButton("Fresh start…") { _, _ -> freshStartIntro() }
+                if (offerOvernight) b.setNeutralButton("Run overnight") { _, _ -> confirmOvernight(overnightJob!!) }
                 b.show()
             }
         }
@@ -263,7 +268,7 @@ class MainActivity : BaseActivity() {
         deleting = true
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val started = SystemClock.elapsedRealtime()
-        SmsRepo.io.execute {
+        SmsRepo.bulk.execute {
             val n = try {
                 SmsRepo.execute(this, plan, progress = { done, _ ->
                     val secs = (SystemClock.elapsedRealtime() - started) / 1000.0
@@ -276,9 +281,9 @@ class MainActivity : BaseActivity() {
                         // A very slow store: point to the fast route instead of letting this run for days.
                         if (secs > 20 && left > 3 * 3600) {
                             warn.visibility = View.VISIBLE
-                            warn.text = "Your phone's message database is deleting slowly. You can leave this running " +
-                                "with the app open on the charger (the screen stays on), or Stop any time and continue later; " +
-                                "nothing is lost. If your phone lets you clear \"Phone and Messaging Storage\", ⋮ → Fresh start is faster."
+                            warn.text = "Your phone's message database is deleting slowly. Stop this and use " +
+                                "⋮ → Overnight delete instead: it keeps going with the screen off, on the charger. " +
+                                "Nothing is lost by stopping."
                         }
                     }
                 }, cancelled = { cancel.get() })
@@ -332,7 +337,7 @@ class MainActivity : BaseActivity() {
             setPadding(pad(), pad(), pad(), pad())
         }
         val dialog = AlertDialog.Builder(this).setView(label).setCancelable(false).show()
-        SmsRepo.io.execute {
+        SmsRepo.bulk.execute {
             val n = try {
                 SmsRepo.backupPersonal(this, settings) { done -> runOnUiThread { label.text = "Backing up personal messages… $done" } }
             } catch (e: Exception) { Diag.error("backup", e); -1 }
@@ -386,7 +391,7 @@ class MainActivity : BaseActivity() {
 
     /** After the store was cleared, offer to put the backup back. [force] = opened from the menu. */
     private fun offerRestore(force: Boolean = false) {
-        if (settings.backupCount == 0 || restoreAsked && !force || !SmsRepo.isDefault(this)) return
+        if (settings.backupCount == 0 || restoreAsked && !force || !SmsRepo.isDefault(this) || OvernightDeleteService.running) return
         restoreAsked = true
         SmsRepo.reader.execute {
             val now = try { SmsRepo.totalCount(this) } catch (e: Exception) { -1 }
@@ -437,7 +442,7 @@ class MainActivity : BaseActivity() {
         }
         deleting = true // same reason: avoid reloading the inbox after every chunk
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        SmsRepo.io.execute {
+        SmsRepo.bulk.execute {
             val n = try {
                 SmsRepo.restoreBackup(this, settings, { done, t ->
                     runOnUiThread { if (dialog.isShowing) { bar.progress = done; label.text = "Restored $done of $t" } }
@@ -456,7 +461,7 @@ class MainActivity : BaseActivity() {
 
     /** One-time offer to clear the backlog that already matches the retention rules. */
     private fun maybeOfferInitialCleanup() {
-        if (settings.initialCleanupDone || cleanupCheckRunning || !SmsRepo.isDefault(this)) return
+        if (settings.initialCleanupDone || cleanupCheckRunning || !SmsRepo.isDefault(this) || OvernightDeleteService.running) return
         cleanupCheckRunning = true
         settings.initialCleanupDone = true
         val personal = if (settings.personalDays == 0) "kept" else "older than ${settings.personalDays} days"
@@ -474,7 +479,8 @@ class MainActivity : BaseActivity() {
     }
 
     private fun applyCleanupNow() =
-        planThenConfirm("Apply cleanup rules", planner = { SmsRepo.planCleanup(this, settings) }, isCleanup = true)
+        planThenConfirm("Apply cleanup rules", planner = { SmsRepo.planCleanup(this, settings) }, isCleanup = true,
+            overnightJob = SmsRepo.JOB_CLEANUP)
 
     // ---- bulk delete ----
 
@@ -485,7 +491,8 @@ class MainActivity : BaseActivity() {
         AlertDialog.Builder(this)
             .setTitle("Delete in bulk")
             .setItems(labels.toTypedArray()) { _, i ->
-                if (i < kinds.size) planThenConfirm(labels[i], planner = { SmsRepo.planBulk(this, settings, kinds[i]) })
+                if (i < kinds.size) planThenConfirm(labels[i], planner = { SmsRepo.planBulk(this, settings, kinds[i]) },
+                    overnightJob = SmsRepo.bulkJob(kinds[i]))
                 else deleteSpam()
             }
             .setNegativeButton("Cancel", null)
@@ -496,8 +503,96 @@ class MainActivity : BaseActivity() {
         "Delete spam",
         "Spam is guessed from phrases and links (Settings → Spam), never OTPs or saved contacts. " +
             "Check the Spam tab first. Kept senders are skipped. This cannot be undone.",
-        { SmsRepo.planSpam(this, settings) }
+        { SmsRepo.planSpam(this, settings) },
+        overnightJob = SmsRepo.JOB_SPAM,
     )
+
+    // ---- overnight delete (background service, screen off) ----
+
+    /** True (with a hint) when an overnight run owns the write thread, so another long job would just queue for hours. */
+    private fun overnightBusy(): Boolean {
+        if (!OvernightDeleteService.running) return false
+        toast("An overnight delete is running. ⋮ → Overnight delete to see it or stop it.")
+        return true
+    }
+
+    private fun overnightMenu() {
+        if (OvernightDeleteService.running) { overnightStatus(); return }
+        if (!requireDefault()) return
+        val jobs = SmsRepo.Bulk.values().map { SmsRepo.bulkJob(it) }.toMutableList()
+        jobs += listOf(SmsRepo.JOB_SPAM, SmsRepo.JOB_SILENCED, SmsRepo.JOB_CLEANUP)
+        val labels = jobs.map { SmsRepo.labelFor(settings, it) }.toMutableList()
+        val resume = settings.overnightJob
+        if (resume.isNotEmpty()) {
+            jobs.add(0, resume)
+            labels.add(0, "Resume: ${SmsRepo.labelFor(settings, resume)}")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Overnight delete")
+            .setItems(labels.toTypedArray()) { _, i -> confirmOvernight(jobs[i]) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmOvernight(job: String) {
+        if (!requireDefault() || overnightBusy()) return
+        AlertDialog.Builder(this)
+            .setTitle("Run overnight?")
+            .setMessage(
+                "${SmsRepo.labelFor(settings, job)}.\n\n" +
+                    "Deletes in the background with the screen off, with progress in a notification. " +
+                    "It counts first, which can take a couple of minutes.\n\n" +
+                    "• Leave the phone on the charger. It pauses when you unplug it " +
+                    "(if started off the charger, it pauses at 25% battery).\n" +
+                    "• New messages still arrive and are saved as usual.\n" +
+                    "• Stop any time from the notification. ⋮ → Overnight delete → Resume continues.\n\n" +
+                    "Kept senders and locked messages are skipped. Deleted messages can't be recovered."
+            )
+            .setPositiveButton("Start") { _, _ ->
+                if (overnightBusy()) return@setPositiveButton
+                OvernightDeleteService.start(this, job)
+                toast("Started. Progress is in the notification; you can close the app.")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** Live status while a run is going, with Stop. */
+    private fun overnightStatus() {
+        val text = TextView(this).apply { setPadding(pad(), pad() / 2, pad(), 0) }
+        fun refresh() {
+            val d = OvernightDeleteService.done
+            val t = OvernightDeleteService.total
+            val rate = OvernightDeleteService.ratePerSec()
+            val left = if (rate > 0) ((t - d) / rate).toLong() else -1L
+            text.text = when {
+                !OvernightDeleteService.running -> "Finished. The notification shows the result."
+                t == 0 -> "${SmsRepo.labelFor(settings, OvernightDeleteService.job)}\n\nCounting messages…"
+                else -> "${SmsRepo.labelFor(settings, OvernightDeleteService.job)}\n\nDeleted $d of $t\n" +
+                    "${"%.1f".format(rate)} per second · ${eta(left)} left"
+            }
+        }
+        refresh()
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Overnight delete")
+            .setView(text)
+            .setPositiveButton("Close", null)
+            .setNegativeButton("Stop") { _, _ ->
+                if (OvernightDeleteService.running) {
+                    OvernightDeleteService.stopRequested = true
+                    toast("Stopping after the current batch. ⋮ → Overnight delete → Resume continues later.")
+                }
+            }
+            .show()
+        val tick = object : Runnable {
+            override fun run() {
+                if (!dialog.isShowing || isFinishing) return
+                refresh()
+                handler.postDelayed(this, 2000)
+            }
+        }
+        handler.postDelayed(tick, 2000)
+    }
 
     // ---- multi-select (long-press) ----
 
@@ -572,6 +667,7 @@ class MainActivity : BaseActivity() {
     // ---- overflow menu ----
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menu.add(0, 16, 0, "Overnight delete…")
         menu.add(0, 10, 0, "Delete in bulk…")
         menu.add(0, 15, 0, "Fresh start (fast cleanup)…")
         menu.add(0, 11, 0, "Apply cleanup rules now")
@@ -583,10 +679,12 @@ class MainActivity : BaseActivity() {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
+            16 -> overnightMenu()
             10 -> bulkDeleteMenu()
-            15 -> freshStartIntro()
+            15 -> if (!overnightBusy()) freshStartIntro()
             11 -> applyCleanupNow()
-            12 -> planThenConfirm("Delete all from muted senders", planner = { SmsRepo.planSilenced(this, settings) })
+            12 -> planThenConfirm("Delete all from muted senders", planner = { SmsRepo.planSilenced(this, settings) },
+                overnightJob = SmsRepo.JOB_SILENCED)
             13 -> startExport()
             14 -> startActivity(Intent(this, SettingsActivity::class.java))
             else -> return super.onOptionsItemSelected(item)
@@ -621,7 +719,8 @@ class MainActivity : BaseActivity() {
             REQ_ROLE -> { refreshBanner(); load(); return }
             REQ_BACKUP_COPY -> {
                 val uri = data?.data
-                if (resultCode == RESULT_OK && uri != null) SmsRepo.io.execute {
+                // Plain thread: only reads our own file, so it shouldn't wait behind a long delete.
+                if (resultCode == RESULT_OK && uri != null) Thread {
                     val ok = try {
                         contentResolver.openOutputStream(uri)?.use { out -> SmsRepo.backupFile(this).inputStream().use { it.copyTo(out) } } != null
                     } catch (e: Exception) { Diag.error("save backup copy", e); false }
@@ -629,7 +728,7 @@ class MainActivity : BaseActivity() {
                         toast(if (ok) "Backup copy saved. It isn't encrypted; store it carefully." else "Couldn't save the copy")
                         showClearStorageSteps(settings.backupCount)
                     }
-                }
+                }.start()
                 return
             }
             REQ_EXPORT -> {
@@ -637,10 +736,11 @@ class MainActivity : BaseActivity() {
                 if (resultCode == RESULT_OK && uri != null) {
                     val keys = if (exportAll) null else settings.keptKeys
                     toast("Exporting…")
-                    SmsRepo.io.execute {
-                        val n = try { contentResolver.openOutputStream(uri)?.use { SmsRepo.export(this, it, keys) } ?: 0 } catch (e: Exception) { -1 }
+                    // Read-only, so its own thread: it shouldn't wait hours behind an overnight delete.
+                    Thread {
+                        val n = try { contentResolver.openOutputStream(uri)?.use { SmsRepo.export(this, it, keys) } ?: 0 } catch (e: Exception) { Diag.error("export", e); -1 }
                         runOnUiThread { toast(if (n < 0) "Export failed" else "Exported $n messages. The file is not encrypted; store it carefully.") }
-                    }
+                    }.start()
                 }
                 return
             }

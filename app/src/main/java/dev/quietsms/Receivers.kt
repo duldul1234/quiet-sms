@@ -1,4 +1,4 @@
-package dev.quietsms
+﻿package dev.quietsms
 
 import android.Manifest
 import android.app.Activity
@@ -129,7 +129,9 @@ class CleanupJob : JobService() {
 
     override fun onStartJob(params: JobParameters): Boolean {
         stopped = false
-        SmsRepo.io.execute {
+        // An overnight delete already owns the write thread and does the same work; try again tomorrow.
+        if (OvernightDeleteService.running) { Diag.log("cleanup job skipped: overnight delete running"); return false }
+        SmsRepo.bulk.execute {
             Diag.log("cleanup job start")
             try {
                 SmsRepo.cleanup(this, Settings(this)) { stopped }

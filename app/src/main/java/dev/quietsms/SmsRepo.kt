@@ -41,8 +41,10 @@ class SearchHit(val address: String, val body: String, val date: Long)
 
 /** All access to the system SMS store. Only the default SMS app may write. */
 object SmsRepo {
-    /** Writes and heavy scans (cleanup, bulk delete, export). */
+    /** Short writes only: saving incoming SMS, sending, single deletes. Never blocked by a long job. */
     val io: ExecutorService = Executors.newSingleThreadExecutor()
+    /** Long jobs: bulk delete, cleanup, backup/restore, export. Kept apart so incoming SMS are saved promptly. */
+    val bulk: ExecutorService = Executors.newSingleThreadExecutor()
     /** Screen loads only, so the UI never waits behind a cleanup. */
     val reader: ExecutorService = Executors.newSingleThreadExecutor()
     /** Opening a conversation: its own thread, so it never waits behind an inbox reload. */
@@ -323,10 +325,13 @@ object SmsRepo {
         val total: Int get() = jobs.sumOf { it.ids.size }
     }
 
-    // Batches size themselves: start tiny, then grow or shrink so each delete call takes ~1–3 s.
-    // On phones where the store is very slow per row, this keeps Stop responsive and the database
-    // never locked for long; on fast phones it quickly grows to the caps.
+    // Batches size themselves so each delete call takes ~3–8 s. Measured on a 1M-message Pixel: ~0.25 s per row
+    // PLUS ~0.5–1 s fixed per call, so tiny batches waste most of the time on overhead. 8 s is the ceiling so
+    // an incoming SMS never waits long for the database. On fast phones batches grow to the caps.
     private const val START_BATCH = 20
+    private const val MIN_BATCH = 5
+    private const val GROW_BELOW_MS = 3000L
+    private const val SHRINK_ABOVE_MS = 8000L
     private const val RANGE_CAP = 5000
     private const val ID_CAP = 500
 
@@ -413,9 +418,11 @@ object SmsRepo {
                     if (batches <= 8 || batches % 25 == 0) {
                         Diag.log("delete batch #$batches (conversation of ${ids.size}): ${end - i} rows (${n} removed) in $ms ms; ${ms / maxOf(1, end - i)} ms/row")
                     }
+                    val rows = end - i
                     batch = when {
-                        ms < 1000 -> minOf(batch * 2, cap)
-                        ms > 3000 -> maxOf(batch / 2, 1)
+                        // Grow toward ~5 s per call, using the measured per-row time.
+                        ms < GROW_BELOW_MS -> minOf(maxOf(batch + 1, (rows * 5000L / maxOf(ms, 1L)).toInt()), batch * 2, cap)
+                        ms > SHRINK_ABOVE_MS -> maxOf(batch * 2 / 3, MIN_BATCH)
                         else -> batch
                     }
                     i = end
@@ -512,6 +519,28 @@ object SmsRepo {
     fun planBulk(ctx: Context, s: Settings, kind: Bulk): DeletePlan {
         val (w, a) = bulkWhere(ctx, s, kind)
         return DeletePlan(scanByThread(ctx, w, a))
+    }
+
+    // Named plans, so a background run can be re-planned and resumed later (e.g. after a reboot).
+    const val JOB_CLEANUP = "cleanup"
+    const val JOB_SPAM = "spam"
+    const val JOB_SILENCED = "silenced"
+    fun bulkJob(kind: Bulk) = "bulk:${kind.name}"
+
+    fun planFor(ctx: Context, s: Settings, job: String): DeletePlan = when {
+        job == JOB_CLEANUP -> planCleanup(ctx, s)
+        job == JOB_SPAM -> planSpam(ctx, s)
+        job == JOB_SILENCED -> planSilenced(ctx, s)
+        job.startsWith("bulk:") -> planBulk(ctx, s, Bulk.valueOf(job.removePrefix("bulk:")))
+        else -> throw IllegalArgumentException("unknown job $job")
+    }
+
+    fun labelFor(s: Settings, job: String): String = when {
+        job == JOB_CLEANUP -> "Apply cleanup rules"
+        job == JOB_SPAM -> "Suspected spam and blocked senders"
+        job == JOB_SILENCED -> "All from muted senders"
+        job.startsWith("bulk:") -> try { Bulk.valueOf(job.removePrefix("bulk:")).label(s) } catch (e: Exception) { job }
+        else -> job
     }
 
     // ---------------------------------------------------------------- retention

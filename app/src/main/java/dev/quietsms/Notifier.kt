@@ -123,9 +123,15 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val MARK_READ = "dev.quietsms.action.MARK_READ"
         const val MUTE = "dev.quietsms.action.MUTE"
         const val REPLY = "dev.quietsms.action.REPLY"
+        const val STOP_OVERNIGHT = "dev.quietsms.action.STOP_OVERNIGHT"
     }
 
     override fun onReceive(ctx: Context, intent: Intent) {
+        if (intent.action == STOP_OVERNIGHT) {
+            OvernightDeleteService.stopRequested = true
+            Toast.makeText(ctx, "Stopping after the current batch", Toast.LENGTH_SHORT).show()
+            return
+        }
         val address = intent.getStringExtra("address").orEmpty()
         ctx.getSystemService(NotificationManager::class.java).cancel(intent.getIntExtra("nid", 0))
         when (intent.action) {
