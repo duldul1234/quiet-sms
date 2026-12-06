@@ -2,6 +2,7 @@ package dev.quietsms
 
 import android.Manifest
 import android.app.AlertDialog
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.database.Cursor
@@ -35,6 +36,7 @@ class ThreadActivity : BaseActivity() {
     private lateinit var input: EditText
     private lateinit var simButton: Button
     private lateinit var recipient: AutoCompleteTextView
+    private lateinit var empty: TextView
     private var pickedName: String? = null
     @Volatile private var threadIds = LongArray(0)
     @Volatile private var address = ""
@@ -78,14 +80,19 @@ class ThreadActivity : BaseActivity() {
             else requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQ_CONTACTS)
         } else {
             title = Sender.display(address)
-            SmsRepo.reader.execute {
+            SmsRepo.chat.execute {
                 val name = Contacts.label(this, address)
                 runOnUiThread { title = name }
             }
         }
 
+        empty = findViewById(R.id.empty)
+        if (address.isEmpty() && threadIds.isEmpty()) empty.text = ""
+        list.emptyView = empty
         list.adapter = adapter
         registerForContextMenu(list)
+        // Replying is the usual next step for a person: put the cursor in the message box (keyboard opens on tap).
+        if (!business && address.isNotEmpty()) input.requestFocus()
 
         subs = Sims.active(this)
         simButton.visibility = if (subs.size > 1 && !business) View.VISIBLE else View.GONE
@@ -129,12 +136,14 @@ class ThreadActivity : BaseActivity() {
     private fun load() {
         if (checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return
         if (address.isEmpty() && threadIds.isEmpty()) return
-        SmsRepo.reader.execute {
+        SmsRepo.chat.execute {
             if (threadIds.isEmpty() && address.isNotEmpty()) threadIds = SmsRepo.threadIdsFor(this, address)
-            val msgs = SmsRepo.messages(this, threadIds)
+            val msgs = try { SmsRepo.messages(this, threadIds) } catch (e: Exception) { emptyList() }
             // Self-limiting: once marked read, the next reload finds nothing unread and writes nothing.
             if (msgs.any { !it.read && it.type == Sms.MESSAGE_TYPE_INBOX }) SmsRepo.markRead(this, threadIds)
             runOnUiThread {
+                empty.text = "No SMS stored for this conversation.\n\nChats sent with Google Messages' chat features (RCS) " +
+                    "are kept inside Google Messages and can't be read by other apps. New texts you send from here go as SMS."
                 adapter.set(msgs)
                 actionBar?.subtitle = if (msgs.size >= SmsRepo.THREAD_LIMIT) "Latest ${SmsRepo.THREAD_LIMIT} messages" else null
                 if (msgs.isNotEmpty()) list.setSelection(msgs.size - 1)
@@ -181,6 +190,15 @@ class ThreadActivity : BaseActivity() {
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    /** Opened from a notification or another app: going back lands on the inbox instead of leaving the app. */
+    private fun close() {
+        if (isTaskRoot) startActivity(Intent(this, MainActivity::class.java))
+        finish()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() = close()
 
     // ---- long-press on a message ----
 
@@ -242,7 +260,7 @@ class ThreadActivity : BaseActivity() {
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
-            android.R.id.home -> finish()
+            android.R.id.home -> close()
             10 -> {
                 val nowSilenced = !settings.isSilenced(address)
                 settings.setSilenced(address, nowSilenced)

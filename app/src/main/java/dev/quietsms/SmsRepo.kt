@@ -45,6 +45,8 @@ object SmsRepo {
     val io: ExecutorService = Executors.newSingleThreadExecutor()
     /** Screen loads only, so the UI never waits behind a cleanup. */
     val reader: ExecutorService = Executors.newSingleThreadExecutor()
+    /** Opening a conversation: its own thread, so it never waits behind an inbox reload. */
+    val chat: ExecutorService = Executors.newSingleThreadExecutor()
     const val THREAD_LIMIT = 500
 
     /** Last loaded inbox, kept for the life of the process so reopening the list is instant. */
@@ -168,7 +170,7 @@ object SmsRepo {
 
     private fun inThreads(ids: LongArray) = "${Sms.THREAD_ID} IN (${ids.joinToString(",")})"
 
-    /** Newest [THREAD_LIMIT] messages, returned oldest-first. */
+    /** Newest [THREAD_LIMIT] SMS and MMS messages of these threads, returned oldest-first. MMS ids are negative. */
     fun messages(ctx: Context, threadIds: LongArray): List<Msg> {
         if (threadIds.isEmpty()) return emptyList()
         val out = ArrayList<Msg>()
@@ -180,14 +182,65 @@ object SmsRepo {
                 out.add(Msg(c.getLong(0), c.getString(1).orEmpty(), c.getLong(2), c.getInt(3), c.getInt(4) != 0, c.getInt(5)))
             }
         }
-        out.reverse()
+        out.addAll(mmsMessages(ctx, threadIds))
+        out.sortByDescending { it.date }
+        val newest = if (out.size > THREAD_LIMIT) out.subList(0, THREAD_LIMIT).toMutableList() else out
+        newest.reverse()
+        return newest
+    }
+
+    private val MMS_URI: Uri = Uri.parse("content://mms")
+    private val MMS_PART_URI: Uri = Uri.parse("content://mms/part")
+
+    /** Text of MMS messages (group chats, pictures, some long texts). Attachments show as a placeholder. */
+    private fun mmsMessages(ctx: Context, threadIds: LongArray): List<Msg> {
+        val out = ArrayList<Msg>()
+        try {
+            ctx.contentResolver.query(
+                MMS_URI, arrayOf("_id", "date", "msg_box", "read", "sub_id"),
+                "thread_id IN (${threadIds.joinToString(",")})", null, "date DESC"
+            )?.use { c ->
+                while (out.size < THREAD_LIMIT && c.moveToNext()) {
+                    val id = c.getLong(0)
+                    // MMS dates are in seconds; msg_box uses the same numbers as SMS types (1 inbox, 2 sent, 4 outbox, 5 failed).
+                    out.add(Msg(-id, mmsText(ctx, id), c.getLong(1) * 1000, c.getInt(2), c.getInt(3) != 0, c.getInt(4)))
+                }
+            }
+        } catch (e: Exception) { /* MMS store unavailable */ }
         return out
     }
+
+    private fun mmsText(ctx: Context, id: Long): String {
+        val text = StringBuilder()
+        var attachments = 0
+        ctx.contentResolver.query(MMS_PART_URI, arrayOf("ct", "text"), "mid = ?", arrayOf(id.toString()), null)?.use { c ->
+            while (c.moveToNext()) {
+                when (val ct = c.getString(0).orEmpty()) {
+                    "text/plain" -> c.getString(1)?.let { if (text.isNotEmpty()) text.append('\n'); text.append(it) }
+                    "application/smil" -> Unit
+                    else -> if (ct.isNotEmpty()) attachments++
+                }
+            }
+        }
+        if (attachments > 0) {
+            if (text.isNotEmpty()) text.append('\n')
+            text.append(if (attachments == 1) "[Attachment]" else "[$attachments attachments]")
+        }
+        return text.toString()
+    }
+
+    private fun deleteMmsInThreads(ctx: Context, threadIds: LongArray): Int = try {
+        if (threadIds.isEmpty()) 0 else ctx.contentResolver.delete(MMS_URI, "thread_id IN (${threadIds.joinToString(",")})", null)
+    } catch (e: Exception) { 0 }
 
     fun markRead(ctx: Context, threadIds: LongArray) {
         if (threadIds.isEmpty() || !isDefault(ctx)) return
         val v = ContentValues().apply { put(Sms.READ, 1); put(Sms.SEEN, 1) }
         ctx.contentResolver.update(URI, v, "${inThreads(threadIds)} AND ${Sms.READ} = 0", null)
+        try {
+            val mv = ContentValues().apply { put("read", 1); put("seen", 1) }
+            ctx.contentResolver.update(MMS_URI, mv, "thread_id IN (${threadIds.joinToString(",")}) AND read = 0", null)
+        } catch (e: Exception) { /* MMS store unavailable */ }
     }
 
     /** Message total from the small threads table; falls back to counting rows. */
@@ -248,8 +301,10 @@ object SmsRepo {
         }
     }
 
+    /** Deletes one message; negative ids are MMS (see [messages]). */
     fun deleteMessage(ctx: Context, id: Long): Int =
-        ctx.contentResolver.delete(URI, "${Sms._ID} = ?", arrayOf(id.toString()))
+        if (id < 0) ctx.contentResolver.delete(Uri.withAppendedPath(MMS_URI, (-id).toString()), null, null)
+        else ctx.contentResolver.delete(URI, "${Sms._ID} = ?", arrayOf(id.toString()))
 
     // ---------------------------------------------------------------- batched deletes
     //
@@ -261,7 +316,8 @@ object SmsRepo {
     /** Rows matching [where] (null = exactly [ids]). [ids] are sorted ascending. */
     class DeleteJob(val where: String?, val args: Array<String>?, val ids: LongArray)
 
-    class DeletePlan(val jobs: List<DeleteJob>) {
+    /** [afterwards] runs once all batches finish (not when cancelled), e.g. removing MMS from deleted threads. */
+    class DeletePlan(val jobs: List<DeleteJob>, val afterwards: ((Context) -> Int)? = null) {
         val total: Int get() = jobs.sumOf { it.ids.size }
     }
 
@@ -317,6 +373,7 @@ object SmsRepo {
                 progress(processed, total)
             }
         }
+        plan.afterwards?.let { if (!cancelled()) deleted += it(ctx) }
         if (deleted > 0) cache = null
         return deleted
     }
@@ -324,7 +381,7 @@ object SmsRepo {
     fun planThreads(ctx: Context, threadIds: LongArray): DeletePlan {
         if (threadIds.isEmpty()) return DeletePlan(emptyList())
         val w = inThreads(threadIds)
-        return DeletePlan(listOf(DeleteJob(w, null, scanIds(ctx, w, null))))
+        return DeletePlan(listOf(DeleteJob(w, null, scanIds(ctx, w, null)))) { c -> deleteMmsInThreads(c, threadIds) }
     }
 
     /** Every message from currently silenced senders, except kept senders and locked messages. */

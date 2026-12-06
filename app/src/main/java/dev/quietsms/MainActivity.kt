@@ -50,6 +50,8 @@ class MainActivity : BaseActivity() {
     private val chipIds = intArrayOf(R.id.filter_all, R.id.filter_personal, R.id.filter_otp, R.id.filter_business, R.id.filter_spam)
     private var cleanupCheckRunning = false
     @Volatile private var deleting = false
+    private var loadRunning = false
+    private var loadAgain = false
     private var exportAll = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -108,19 +110,25 @@ class MainActivity : BaseActivity() {
         if (checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
             loaded = true; all = emptyList(); render(); return
         }
+        // One load at a time: if one is already queued or running, ask it to run once more instead of stacking up.
+        if (loadRunning) { loadAgain = true; return }
+        loadRunning = true
         val seq = ++loadSeq
         SmsRepo.reader.execute {
-            val data = SmsRepo.conversations(this, settings)
+            val data = try { SmsRepo.conversations(this, settings) } catch (e: Exception) { emptyList() }
             val names = Contacts.enabled(this)
             data.forEach {
                 it.known = Contacts.isKnown(this, it.address)
                 if (names && it.known == true) it.name = Contacts.label(this, it.address)
             }
             runOnUiThread {
-                if (seq != loadSeq) return@runOnUiThread
-                loaded = true
-                all = data
-                render()
+                loadRunning = false
+                if (seq == loadSeq) {
+                    loaded = true
+                    all = data
+                    render()
+                }
+                if (loadAgain) { loadAgain = false; load() }
             }
         }
     }

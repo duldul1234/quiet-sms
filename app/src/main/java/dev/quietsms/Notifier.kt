@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -58,6 +59,7 @@ object Notifier {
             if (msgUri != null) b.addAction(action(ctx, id, "Copy & delete", NotificationActionReceiver.COPY_DELETE, address, otp, msgUri))
             b.setTimeoutAfter(15 * 60_000L) // OTPs are useless after a few minutes
         } else {
+            if (!Sender.isBusiness(address)) b.addAction(replyAction(ctx, id, address))
             b.addAction(action(ctx, id, "Mark read", NotificationActionReceiver.MARK_READ, address, null, null))
             b.addAction(action(ctx, id, "Mute sender", NotificationActionReceiver.MUTE, address, null, null))
         }
@@ -86,6 +88,20 @@ object Notifier {
         return Notification.Action.Builder(null as Icon?, label, pi).build()
     }
 
+    const val REPLY_KEY = "reply_text"
+
+    /** Inline "Reply" box on the notification. Mutable only because RemoteInput must add the typed text; the target is explicit. */
+    private fun replyAction(ctx: Context, nid: Int, address: String): Notification.Action {
+        val i = Intent(ctx, NotificationActionReceiver::class.java)
+            .setAction(NotificationActionReceiver.REPLY)
+            .putExtra("address", address)
+            .putExtra("nid", nid)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+        val pi = PendingIntent.getBroadcast(ctx, nid * 31 + NotificationActionReceiver.REPLY.hashCode(), i, flags)
+        val input = RemoteInput.Builder(REPLY_KEY).setLabel("Reply").build()
+        return Notification.Action.Builder(null as Icon?, "Reply", pi).addRemoteInput(input).build()
+    }
+
     fun cancel(ctx: Context, address: String?) =
         ctx.getSystemService(NotificationManager::class.java).cancel(id(address))
 }
@@ -106,6 +122,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         const val COPY_DELETE = "dev.quietsms.action.COPY_DELETE"
         const val MARK_READ = "dev.quietsms.action.MARK_READ"
         const val MUTE = "dev.quietsms.action.MUTE"
+        const val REPLY = "dev.quietsms.action.REPLY"
     }
 
     override fun onReceive(ctx: Context, intent: Intent) {
@@ -119,6 +136,21 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 background { if (SmsRepo.isDefault(ctx)) ctx.contentResolver.delete(uri, null, null); SmsRepo.cache = null }
             }
             MARK_READ -> background { SmsRepo.markRead(ctx, SmsRepo.threadIdsFor(ctx, address)); SmsRepo.cache = null }
+            REPLY -> {
+                val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(Notifier.REPLY_KEY)?.toString()?.trim()
+                if (text.isNullOrEmpty() || address.isEmpty()) return
+                if (!SmsRepo.isDefault(ctx)) {
+                    Toast.makeText(ctx, "Set Quiet SMS as the default SMS app first", Toast.LENGTH_LONG).show()
+                    return
+                }
+                val subId = Settings(ctx).sendSubId
+                background {
+                    SmsRepo.send(ctx, address, text, subId)
+                    SmsRepo.markRead(ctx, SmsRepo.threadIdsFor(ctx, address))
+                    SmsRepo.cache = null
+                }
+                Toast.makeText(ctx, "Sending to ${Sender.display(address)}", Toast.LENGTH_SHORT).show()
+            }
             MUTE -> {
                 Settings(ctx).setSilenced(address, true)
                 Toast.makeText(ctx, "Muted ${Sender.display(address)}", Toast.LENGTH_SHORT).show()
