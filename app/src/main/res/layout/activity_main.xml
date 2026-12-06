@@ -35,21 +35,28 @@
         android:text="Make Quiet SMS your default SMS app (required)"
         android:visibility="gone" />
 
-    <RadioGroup
-        android:id="@+id/filters"
+    <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:paddingStart="16dp"
-        android:paddingTop="12dp"
-        android:paddingEnd="16dp"
-        android:paddingBottom="4dp">
+        android:scrollbars="none">
 
-        <RadioButton android:id="@+id/filter_all" style="@style/Chip" android:text="All" />
-        <RadioButton android:id="@+id/filter_personal" style="@style/Chip" android:text="Personal" />
-        <RadioButton android:id="@+id/filter_otp" style="@style/Chip" android:text="OTP" />
-        <RadioButton android:id="@+id/filter_business" style="@style/Chip" android:text="Business" />
-    </RadioGroup>
+        <RadioGroup
+            android:id="@+id/filters"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:paddingStart="16dp"
+            android:paddingTop="12dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="4dp">
+
+            <RadioButton android:id="@+id/filter_all" style="@style/Chip" android:text="All" />
+            <RadioButton android:id="@+id/filter_personal" style="@style/Chip" android:text="Personal" />
+            <RadioButton android:id="@+id/filter_otp" style="@style/Chip" android:text="OTP" />
+            <RadioButton android:id="@+id/filter_business" style="@style/Chip" android:text="Business" />
+            <RadioButton android:id="@+id/filter_spam" style="@style/Chip" android:text="Spam" />
+        </RadioGroup>
+    </HorizontalScrollView>
 
     <FrameLayout
         android:layout_width="match_parent"

@@ -52,6 +52,16 @@
             <TextView style="@style/Hint"
                 android:text="Discarded messages are gone for good. OTPs are never discarded. The -P suffix follows the reported TRAI convention; verify it matches what you receive before turning this on." />
 
+            <!-- Spam -->
+            <TextView style="@style/SectionHeader" android:text="Spam" />
+
+            <TextView style="@style/Label" android:text="Treat as spam if a message contains (comma-separated)" />
+            <EditText android:id="@+id/spam_words" style="@style/TextField" />
+            <Switch android:id="@+id/discard_spam" style="@style/SettingSwitch"
+                android:text="Discard suspected spam on arrival (never stored)" />
+            <TextView style="@style/Hint"
+                android:text="Also flagged: links from numbers not in your contacts (needs contacts access). OTPs and saved contacts are never spam. Suspected spam is stored silently and shown under the Spam tab; blocked senders are always discarded. Google Messages' own spam folder lives in that app and isn't visible to other apps." />
+
             <!-- Auto-delete -->
             <TextView style="@style/SectionHeader" android:text="Auto-delete" />
 

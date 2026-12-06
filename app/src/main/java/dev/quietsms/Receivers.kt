@@ -39,6 +39,12 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         val settings = Settings(ctx)
         val code = Otp.find(body)
 
+        // Blocked senders: never stored, no notification.
+        if (settings.isBlocked(address)) {
+            settings.recordDiscarded()
+            return
+        }
+
         // Discard rules: the message is never stored. They never apply to OTPs.
         if (code == null && (
                 (settings.discardPromo && Sender.category(address) == 'P') ||
@@ -58,9 +64,16 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         val pending = goAsync()
         SmsRepo.io.execute {
             try {
+                // Suspected spam (never an OTP): discarded if the user chose that, otherwise stored silently.
+                val spam = code == null && Spam.suspected(address, body, settings.spamWords, Contacts.isKnown(ctx, address))
+                if (spam && settings.discardSpam) {
+                    settings.recordDiscarded()
+                    return@execute
+                }
+                val show = notify && !spam
                 // Silenced messages are stored as already-read: no unread badge, no notification.
-                val uri = SmsRepo.insertIncoming(ctx, address, body, first.timestampMillis, subId, first.serviceCenterAddress, read = !notify)
-                if (notify) Notifier.show(ctx, address, body, otp, uri)
+                val uri = SmsRepo.insertIncoming(ctx, address, body, first.timestampMillis, subId, first.serviceCenterAddress, read = !show)
+                if (show) Notifier.show(ctx, address, body, otp, uri)
                 CleanupJob.schedule(ctx)
             } finally {
                 pending.finish()
@@ -109,14 +122,21 @@ class HeadlessSmsSendService : Service() {
 
 /** Daily cleanup, only while the phone is idle and charging, so it costs effectively no battery. */
 class CleanupJob : JobService() {
+    @Volatile private var stopped = false
+
     override fun onStartJob(params: JobParameters): Boolean {
+        stopped = false
         SmsRepo.io.execute {
-            try { SmsRepo.cleanup(this, Settings(this)) } finally { jobFinished(params, false) }
+            try { SmsRepo.cleanup(this, Settings(this)) { stopped } } finally { if (!stopped) jobFinished(params, false) }
         }
         return true
     }
 
-    override fun onStopJob(params: JobParameters) = true
+    /** Charger unplugged or phone in use: stop after the current batch; the next run continues. */
+    override fun onStopJob(params: JobParameters): Boolean {
+        stopped = true
+        return true
+    }
 
     companion object {
         private const val ID = 1

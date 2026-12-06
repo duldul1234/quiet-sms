@@ -4,7 +4,10 @@ import android.Manifest
 import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.database.ContentObserver
+import android.database.Cursor
+import android.net.Uri
 import android.os.Bundle
+import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.os.Handler
 import android.os.Looper
 import android.provider.Telephony
@@ -17,7 +20,9 @@ import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.widget.AdapterView
+import android.widget.AutoCompleteTextView
 import android.widget.BaseAdapter
+import android.widget.SimpleCursorAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -29,7 +34,8 @@ class ThreadActivity : BaseActivity() {
     private lateinit var list: ListView
     private lateinit var input: EditText
     private lateinit var simButton: Button
-    private lateinit var recipient: EditText
+    private lateinit var recipient: AutoCompleteTextView
+    private var pickedName: String? = null
     @Volatile private var threadIds = LongArray(0)
     @Volatile private var address = ""
     private var subs: List<SubscriptionInfo> = emptyList()
@@ -68,6 +74,8 @@ class ThreadActivity : BaseActivity() {
             title = "New message"
             recipient.visibility = View.VISIBLE
             recipient.requestFocus()
+            if (checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) attachContactSearch()
+            else requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQ_CONTACTS)
         } else {
             title = Sender.display(address)
             SmsRepo.reader.execute {
@@ -90,10 +98,10 @@ class ThreadActivity : BaseActivity() {
             if (!SmsRepo.isDefault(this)) { toast("Set Quiet SMS as the default SMS app first"); return@setOnClickListener }
             if (address.isEmpty()) {
                 val to = recipient.text.toString().filter { it.isDigit() || it == '+' }
-                if (to.count { it.isDigit() } < 3) { toast("Enter a phone number"); return@setOnClickListener }
+                if (to.count { it.isDigit() } < 3) { toast("Pick a contact or enter a phone number"); return@setOnClickListener }
                 address = to
                 recipient.visibility = View.GONE
-                title = Sender.display(address)
+                title = pickedName ?: Sender.display(address)
                 invalidateOptionsMenu()
             }
             input.setText("")
@@ -132,6 +140,34 @@ class ThreadActivity : BaseActivity() {
                 if (msgs.isNotEmpty()) list.setSelection(msgs.size - 1)
             }
         }
+    }
+
+    /** Suggests contacts by name or number as you type in "To:". Matching runs off the main thread. */
+    private fun attachContactSearch() {
+        val adapter = SimpleCursorAdapter(
+            this, android.R.layout.simple_list_item_2, null,
+            arrayOf(Phone.DISPLAY_NAME, Phone.NUMBER), intArrayOf(android.R.id.text1, android.R.id.text2), 0
+        )
+        adapter.setFilterQueryProvider { q ->
+            if (q.isNullOrBlank()) null else try {
+                contentResolver.query(
+                    Uri.withAppendedPath(Phone.CONTENT_FILTER_URI, Uri.encode(q.toString().trim())),
+                    arrayOf(Phone._ID, Phone.DISPLAY_NAME, Phone.NUMBER), null, null, null
+                )
+            } catch (e: Exception) { null }
+        }
+        adapter.setCursorToStringConverter { c -> c.getString(c.getColumnIndexOrThrow(Phone.NUMBER)) }
+        recipient.setAdapter(adapter)
+        recipient.setOnItemClickListener { _, _, pos, _ ->
+            val c = adapter.getItem(pos) as? Cursor
+            pickedName = c?.getString(c.getColumnIndexOrThrow(Phone.DISPLAY_NAME))
+            input.requestFocus()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_CONTACTS && grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) attachContactSearch()
     }
 
     private fun updateSimButton() {
@@ -174,16 +210,30 @@ class ThreadActivity : BaseActivity() {
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menu.add(0, 10, 0, muteTitle())
         menu.add(0, 12, 0, keepTitle())
+        menu.add(0, 13, 0, blockTitle())
         menu.add(0, 11, 0, "Delete conversation")
         return true
     }
+
+    private fun blockTitle() = if (settings.isBlocked(address)) "Unblock" else "Block & delete…"
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
         val hasSender = address.isNotEmpty()
         menu.findItem(10)?.apply { title = muteTitle(); isVisible = hasSender }
         menu.findItem(12)?.apply { title = keepTitle(); isVisible = hasSender }
+        menu.findItem(13)?.apply { title = blockTitle(); isVisible = hasSender }
         menu.findItem(11)?.isVisible = hasSender
         return true
+    }
+
+    /** Deletes this conversation in batches on the write thread (big business threads can hold many thousands). */
+    private fun deleteConversationInBackground() {
+        val ids = threadIds
+        val app = applicationContext
+        SmsRepo.io.execute {
+            val n = SmsRepo.execute(app, SmsRepo.planThreads(app, ids))
+            Settings(app).recordDeleted(n)
+        }
     }
 
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
@@ -203,8 +253,20 @@ class ThreadActivity : BaseActivity() {
                 .setMessage("Delete this whole conversation? This cannot be undone.")
                 .setPositiveButton("Delete") { _, _ ->
                     if (!SmsRepo.isDefault(this)) { toast("Set Quiet SMS as the default SMS app first"); return@setPositiveButton }
-                    val ids = threadIds
-                    SmsRepo.io.execute { settings.recordDeleted(SmsRepo.deleteThreads(this, ids)) }
+                    deleteConversationInBackground()
+                    finish()
+                }
+                .setNegativeButton("Cancel", null).show()
+            13 -> if (settings.isBlocked(address)) {
+                settings.setBlocked(address, false)
+                toast("Unblocked")
+            } else AlertDialog.Builder(this)
+                .setTitle("Block ${title}?")
+                .setMessage("New messages from this sender will be discarded without a notification, and this conversation will be deleted. This cannot be undone.")
+                .setPositiveButton("Block & delete") { _, _ ->
+                    if (!SmsRepo.isDefault(this)) { toast("Set Quiet SMS as the default SMS app first"); return@setPositiveButton }
+                    settings.setBlocked(address, true)
+                    deleteConversationInBackground()
                     finish()
                 }
                 .setNegativeButton("Cancel", null).show()
@@ -240,5 +302,9 @@ class ThreadActivity : BaseActivity() {
             v.findViewById<TextView>(R.id.meta).text = Fmt.time(this@ThreadActivity, m.date) + sim + status
             return v
         }
+    }
+
+    companion object {
+        private const val REQ_CONTACTS = 30
     }
 }

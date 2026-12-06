@@ -35,6 +35,8 @@ class SettingsActivity : BaseActivity() {
         bindSwitch(R.id.hide_on_lock, settings::hideOnLockScreen)
         bindSwitch(R.id.discard_promo, settings::discardPromo)
         bindSwitch(R.id.secure_screen, settings::secureScreen)
+        bindSwitch(R.id.discard_spam, settings::discardSpam)
+        bindText(R.id.spam_words, settings::spamWords)
 
         bindText(R.id.notify_words, settings::notifyWords)
         bindText(R.id.discard_words, settings::discardWords)

@@ -23,6 +23,14 @@ object Contacts {
         return lookup(ctx, a) ?: Sender.display(a)
     }
 
+    /** Is this personal number saved in contacts? null = can't tell (business sender or no permission). Off the main thread. */
+    fun isKnown(ctx: Context, address: String?): Boolean? {
+        val a = address.orEmpty()
+        if (a.isBlank() || Sender.isBusiness(a)) return null
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return null
+        return lookup(ctx, a) != null
+    }
+
     @Synchronized
     private fun lookup(ctx: Context, a: String): String? {
         if (cache.containsKey(a)) return cache[a]

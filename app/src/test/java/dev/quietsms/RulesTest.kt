@@ -76,3 +76,17 @@ class RulesTest {
         assertFalse(Settings.containsAny("anything", ""))
     }
 }
+
+class SpamTest {
+    private val w = Spam.DEFAULT_WORDS
+    private fun spam(a: String, b: String, known: Boolean? = null) = Spam.suspected(a, b, w, known)
+
+    @Test fun lotteryPhrase() = assertTrue(spam("+919800000001", "Congrats! You have won Rs 25 lakh in lucky draw. Call now"))
+    @Test fun kycScamFromHeader() = assertTrue(spam("VM-ABCDEF", "Dear user update your KYC today or account will be blocked"))
+    @Test fun linkFromUnknownNumber() = assertTrue(spam("+919800000002", "Your parcel is held, pay here http://example.test/x", known = false))
+    @Test fun linkFromUnknownWhenContactsUnknown() = assertFalse(spam("+919800000002", "see http://example.test/x", known = null))
+    @Test fun linkFromContact() = assertFalse(spam("+919800000003", "see http://example.test/x", known = true))
+    @Test fun bankLinkNotSpam() = assertFalse(spam("AX-HDFCBK", "Your statement is ready: https://example.test/s"))
+    @Test fun otpNeverSpam() = assertFalse(spam("AX-ABCDEF", "123456 is your OTP. Claim now to verify"))
+    @Test fun normalTransaction() = assertFalse(spam("JD-HDFCBK-S", "Rs 500 debited from a/c XX1234 on 06-12-26"))
+}

@@ -8,7 +8,7 @@
 
     <include layout="@layout/toolbar" />
 
-    <EditText
+    <AutoCompleteTextView
         android:id="@+id/recipient"
         android:layout_width="match_parent"
         android:layout_height="48dp"
@@ -16,8 +16,11 @@
         android:layout_marginEnd="16dp"
         android:layout_marginBottom="8dp"
         android:background="@drawable/pill_bg"
-        android:hint="To: phone number"
-        android:inputType="phone"
+        android:completionThreshold="1"
+        android:hint="To: name or number"
+        android:imeOptions="actionNext"
+        android:inputType="textPersonName|textNoSuggestions"
+        android:singleLine="true"
         android:paddingStart="16dp"
         android:paddingEnd="16dp"
         android:visibility="gone" />

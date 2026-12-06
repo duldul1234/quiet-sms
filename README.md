@@ -1,4 +1,4 @@
-# Quiet SMS
+﻿# Quiet SMS
 
 A minimal, zero-dependency Android SMS app for people whose inbox is mostly transactional SMS and OTPs.
 No internet permission, no background service, no analytics.
@@ -18,8 +18,10 @@ No internet permission, no background service, no analytics.
 - Discard on arrival (never stored) if it contains words you choose, or if the sender is promotional (`-P`). OTPs are never discarded.
 
 **Inbox**
-- Personal / OTP / Business / All filter.
-- Long-press to multi-select, then Mute, Unmute, Keep forever, Stop keeping, or Delete.
+- Personal / OTP / Business / Spam / All filter.
+- Start a chat by typing a contact's name or number (suggestions from your address book).
+- Spam: phrase list plus links from unknown numbers (never OTPs or saved contacts). Suspected spam arrives silently in the Spam tab, or can be discarded on arrival. Block a sender to discard everything from them.
+- Long-press to multi-select (or Select all), then Mute, Unmute, Keep forever, Stop keeping, Block, Unblock, or Delete.
 - Search across all messages.
 - Contact names for personal numbers (optional permission).
 - Dual SIM: SIM label per message, and choose the sending SIM (optional permission).
@@ -28,7 +30,8 @@ No internet permission, no background service, no analytics.
 **Cleanup**
 - Business > 7 days, OTPs > 24 h, personal never (all configurable).
 - Runs once a day, only while idle + charging. Kept senders and locked messages are never deleted.
-- On first launch as default app, offers to clear the existing backlog in one go.
+- On first launch as default app, offers to clear the existing backlog.
+- Delete in bulk (old business, all business, everything > 30 days, spam). Large deletes run in batches of 2,000 with a progress bar and Stop; running again continues.
 - Settings shows the last cleanup and running totals.
 - Export (kept senders or everything) to a plain-text file via the system file picker.
 

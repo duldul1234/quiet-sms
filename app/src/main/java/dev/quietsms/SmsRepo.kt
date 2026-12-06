@@ -30,6 +30,8 @@ class Conversation(
     var count = 0
     var unread = 0
     var name: String? = null
+    /** Saved in contacts? null = unknown (business sender or no contacts permission). */
+    var known: Boolean? = null
     val displayName: String get() = name ?: Sender.display(address)
 }
 
@@ -186,8 +188,17 @@ object SmsRepo {
         ctx.contentResolver.update(URI, v, "${inThreads(threadIds)} AND ${Sms.READ} = 0", null)
     }
 
-    fun totalCount(ctx: Context): Int =
-        ctx.contentResolver.query(URI, arrayOf(Sms._ID), null, null, null)?.use { it.count } ?: 0
+    /** Message total from the small threads table; falls back to counting rows. */
+    fun totalCount(ctx: Context): Int {
+        try {
+            ctx.contentResolver.query(THREADS_URI, arrayOf("message_count"), null, null, null)?.use { c ->
+                var n = 0
+                while (c.moveToNext()) n += c.getInt(0)
+                return n
+            }
+        } catch (e: Exception) { /* fall through */ }
+        return ctx.contentResolver.query(URI, arrayOf(Sms._ID), null, null, null)?.use { it.count } ?: 0
+    }
 
     // ---------------------------------------------------------------- write
 
@@ -235,31 +246,118 @@ object SmsRepo {
         }
     }
 
-    fun deleteThreads(ctx: Context, threadIds: LongArray): Int =
-        if (threadIds.isEmpty()) 0 else ctx.contentResolver.delete(URI, inThreads(threadIds), null)
-
     fun deleteMessage(ctx: Context, id: Long): Int =
         ctx.contentResolver.delete(URI, "${Sms._ID} = ?", arrayOf(id.toString()))
 
-    fun deleteIds(ctx: Context, ids: List<Long>): Int =
-        ids.chunked(500).sumOf { chunk -> ctx.contentResolver.delete(URI, "${Sms._ID} IN (${chunk.joinToString(",")})", null) }
+    // ---------------------------------------------------------------- batched deletes
+    //
+    // Android's SMS store updates its conversation table for every deleted row, inside one transaction
+    // per delete call. One call over a million rows locks the store for many minutes (the inbox can't
+    // even read). So every large delete is planned first (ids only, cheap), then run in small id ranges:
+    // each batch is short, progress is visible, it can be cancelled, and re-running simply continues.
 
-    /** Deletes every message from currently silenced senders, except kept senders and locked messages. */
-    fun deleteSilenced(ctx: Context, settings: Settings): Int {
-        val kept = settings.keptKeys
+    /** Rows matching [where] (null = exactly [ids]). [ids] are sorted ascending. */
+    class DeleteJob(val where: String?, val args: Array<String>?, val ids: LongArray)
+
+    class DeletePlan(val jobs: List<DeleteJob>) {
+        val total: Int get() = jobs.sumOf { it.ids.size }
+    }
+
+    private const val RANGE_BATCH = 2000
+    private const val ID_BATCH = 500
+
+    /** Matching ids, ascending. One small column, so even a million rows is only a few MB. */
+    private fun scanIds(ctx: Context, where: String?, args: Array<String>?): LongArray {
+        var out = LongArray(4096)
+        var n = 0
+        ctx.contentResolver.query(URI, arrayOf(Sms._ID), where, args, "${Sms._ID} ASC")?.use { c ->
+            while (c.moveToNext()) {
+                if (n == out.size) out = out.copyOf(n * 2)
+                out[n++] = c.getLong(0)
+            }
+        }
+        return out.copyOf(n)
+    }
+
+    private fun idsJob(ids: List<Long>) = DeleteJob(null, null, ids.sorted().toLongArray())
+
+    /**
+     * Runs [plan] batch by batch. Range batches re-apply the rule, so a row outside the rule is never
+     * deleted even if it sits inside a range. Returns the number of rows deleted (also when cancelled).
+     */
+    fun execute(
+        ctx: Context,
+        plan: DeletePlan,
+        progress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        cancelled: () -> Boolean = { false },
+    ): Int {
+        if (!isDefault(ctx)) return 0
+        val total = plan.total
+        var processed = 0
+        var deleted = 0
+        for (job in plan.jobs) {
+            val ids = job.ids
+            var i = 0
+            while (i < ids.size) {
+                if (cancelled()) return deleted
+                if (job.where == null) {
+                    val end = minOf(i + ID_BATCH, ids.size)
+                    deleted += ctx.contentResolver.delete(URI, "${Sms._ID} IN (${ids.copyOfRange(i, end).joinToString(",")})", null)
+                    processed += end - i
+                    i = end
+                } else {
+                    val end = minOf(i + RANGE_BATCH, ids.size)
+                    val args = (job.args ?: emptyArray()) + arrayOf(ids[i].toString(), ids[end - 1].toString())
+                    deleted += ctx.contentResolver.delete(URI, "(${job.where}) AND ${Sms._ID} BETWEEN ? AND ?", args)
+                    processed += end - i
+                    i = end
+                }
+                progress(processed, total)
+            }
+        }
+        return deleted
+    }
+
+    fun planThreads(ctx: Context, threadIds: LongArray): DeletePlan {
+        if (threadIds.isEmpty()) return DeletePlan(emptyList())
+        val w = inThreads(threadIds)
+        return DeletePlan(listOf(DeleteJob(w, null, scanIds(ctx, w, null))))
+    }
+
+    /** Every message from currently silenced senders, except kept senders and locked messages. */
+    fun planSilenced(ctx: Context, s: Settings): DeletePlan {
+        val kept = s.keptKeys
         val ids = ArrayList<Long>()
         ctx.contentResolver.query(URI, arrayOf(Sms._ID, Sms.ADDRESS), "${Sms.LOCKED} = 0", null, null)?.use { c ->
             while (c.moveToNext()) {
                 val a = c.getString(1)
-                if (settings.isSilenced(a) && Sender.key(a) !in kept) ids.add(c.getLong(0))
+                if (s.isSilenced(a) && Sender.key(a) !in kept) ids.add(c.getLong(0))
             }
         }
-        val n = deleteIds(ctx, ids)
-        settings.recordDeleted(n)
-        return n
+        return DeletePlan(listOf(idsJob(ids)))
     }
 
-    // ---------------------------------------------------------------- bulk delete (single SQL statements)
+    /** Received messages from blocked senders, plus suspected spam. Kept senders and locked messages are skipped. */
+    fun planSpam(ctx: Context, s: Settings): DeletePlan {
+        val kept = s.keptKeys
+        val blocked = s.blockedKeys
+        val words = s.spamWords
+        val ids = ArrayList<Long>()
+        ctx.contentResolver.query(
+            URI, arrayOf(Sms._ID, Sms.ADDRESS, Sms.BODY),
+            "${Sms.LOCKED} = 0 AND ${Sms.TYPE} = ${Sms.MESSAGE_TYPE_INBOX}", null, null
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val a = c.getString(1)
+                val key = Sender.key(a)
+                if (key in kept) continue
+                if (key in blocked || Spam.suspected(a, c.getString(2), words, Contacts.isKnown(ctx, a))) ids.add(c.getLong(0))
+            }
+        }
+        return DeletePlan(listOf(idsJob(ids)))
+    }
+
+    // ---------------------------------------------------------------- bulk delete presets
 
     enum class Bulk {
         BUSINESS_OLD, BUSINESS_DAY, BUSINESS_ALL, EVERYTHING_30;
@@ -292,62 +390,48 @@ object SmsRepo {
         }
     }
 
-    private fun count(ctx: Context, where: String, args: Array<String>?): Int =
-        ctx.contentResolver.query(URI, arrayOf(Sms._ID), where, args, null)?.use { it.count } ?: 0
-
-    fun bulkCount(ctx: Context, s: Settings, kind: Bulk): Int {
+    fun planBulk(ctx: Context, s: Settings, kind: Bulk): DeletePlan {
         val (w, a) = bulkWhere(ctx, s, kind)
-        return count(ctx, w, a)
-    }
-
-    fun bulkDelete(ctx: Context, s: Settings, kind: Bulk): Int {
-        if (!isDefault(ctx)) return 0
-        val (w, a) = bulkWhere(ctx, s, kind)
-        val n = ctx.contentResolver.delete(URI, w, a)
-        s.recordDeleted(n)
-        return n
+        return DeletePlan(listOf(DeleteJob(w, a, scanIds(ctx, w, a))))
     }
 
     // ---------------------------------------------------------------- retention
 
-    private class Plan(val bizWhere: String?, val bizArgs: Array<String>?, val personalWhere: String?, val personalArgs: Array<String>?, val otpIds: List<Long>)
-
-    /** Retention rules as SQL deletes, plus a regex scan limited to the recent OTP window. */
-    private fun plan(ctx: Context, s: Settings): Plan {
+    /** Retention rules: business and personal age limits, plus a regex scan limited to the recent OTP window. */
+    fun planCleanup(ctx: Context, s: Settings): DeletePlan {
         val now = System.currentTimeMillis()
         val base = "${Sms.LOCKED} = 0" + keptExclusion(ctx, s)
+        val jobs = ArrayList<DeleteJob>()
         val bizCut = if (s.businessDays > 0) now - s.businessDays * DAY else null
-        val bizWhere = bizCut?.let { "$BIZ AND ${Sms.DATE} < ? AND $base" }
-        val bizArgs = bizCut?.let { arrayOf(it.toString()) }
-        val personalWhere = if (s.personalDays > 0) "NOT $BIZ AND ${Sms.DATE} < ? AND $base" else null
-        val personalArgs = if (s.personalDays > 0) arrayOf((now - s.personalDays * DAY).toString()) else null
-        val otpIds = ArrayList<Long>()
         if (s.otpHours > 0) {
             val otpCut = now - s.otpHours * HOUR
             val lower = bizCut ?: 0L
             if (otpCut > lower) {
+                val otpIds = ArrayList<Long>()
                 ctx.contentResolver.query(
                     URI, arrayOf(Sms._ID, Sms.BODY),
                     "$BIZ AND ${Sms.DATE} < ? AND ${Sms.DATE} >= ? AND $base", arrayOf(otpCut.toString(), lower.toString()), null
                 )?.use { c -> while (c.moveToNext()) if (Otp.find(c.getString(1)) != null) otpIds.add(c.getLong(0)) }
+                jobs += idsJob(otpIds)
             }
         }
-        return Plan(bizWhere, bizArgs, personalWhere, personalArgs, otpIds)
+        if (bizCut != null) {
+            val w = "$BIZ AND ${Sms.DATE} < ? AND $base"
+            val a = arrayOf(bizCut.toString())
+            jobs += DeleteJob(w, a, scanIds(ctx, w, a))
+        }
+        if (s.personalDays > 0) {
+            val w = "NOT $BIZ AND ${Sms.DATE} < ? AND $base"
+            val a = arrayOf((now - s.personalDays * DAY).toString())
+            jobs += DeleteJob(w, a, scanIds(ctx, w, a))
+        }
+        return DeletePlan(jobs)
     }
 
-    /** How many messages [cleanup] would delete right now. */
-    fun cleanupCount(ctx: Context, s: Settings): Int {
-        val p = plan(ctx, s)
-        return (p.bizWhere?.let { count(ctx, it, p.bizArgs) } ?: 0) +
-            (p.personalWhere?.let { count(ctx, it, p.personalArgs) } ?: 0) + p.otpIds.size
-    }
-
-    fun cleanup(ctx: Context, s: Settings): Int {
+    /** Background cleanup (daily job). Batched, so it can stop when the job is interrupted. */
+    fun cleanup(ctx: Context, s: Settings, cancelled: () -> Boolean = { false }): Int {
         if (!isDefault(ctx)) return 0
-        val p = plan(ctx, s)
-        var n = deleteIds(ctx, p.otpIds)
-        p.bizWhere?.let { n += ctx.contentResolver.delete(URI, it, p.bizArgs) }
-        p.personalWhere?.let { n += ctx.contentResolver.delete(URI, it, p.personalArgs) }
+        val n = execute(ctx, planCleanup(ctx, s), cancelled = cancelled)
         s.recordCleanup(n)
         return n
     }

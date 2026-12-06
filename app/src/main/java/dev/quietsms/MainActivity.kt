@@ -18,6 +18,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
@@ -27,6 +28,7 @@ import android.widget.ProgressBar
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : BaseActivity() {
     private lateinit var list: ListView
@@ -40,12 +42,14 @@ class MainActivity : BaseActivity() {
     private val reload = Runnable { load() }
     private val observer = object : ContentObserver(handler) {
         override fun onChange(selfChange: Boolean) {
+            if (deleting) return // every batch fires a change; reload once at the end instead
             handler.removeCallbacks(reload)
             handler.postDelayed(reload, 600) // debounce bulk deletes
         }
     }
-    private val chipIds = intArrayOf(R.id.filter_all, R.id.filter_personal, R.id.filter_otp, R.id.filter_business)
+    private val chipIds = intArrayOf(R.id.filter_all, R.id.filter_personal, R.id.filter_otp, R.id.filter_business, R.id.filter_spam)
     private var cleanupCheckRunning = false
+    @Volatile private var deleting = false
     private var exportAll = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -107,7 +111,11 @@ class MainActivity : BaseActivity() {
         val seq = ++loadSeq
         SmsRepo.reader.execute {
             val data = SmsRepo.conversations(this, settings)
-            if (Contacts.enabled(this)) data.forEach { if (!Sender.isBusiness(it.address)) it.name = Contacts.label(this, it.address) }
+            val names = Contacts.enabled(this)
+            data.forEach {
+                it.known = Contacts.isKnown(this, it.address)
+                if (names && it.known == true) it.name = Contacts.label(this, it.address)
+            }
             runOnUiThread {
                 if (seq != loadSeq) return@runOnUiThread
                 loaded = true
@@ -117,18 +125,28 @@ class MainActivity : BaseActivity() {
         }
     }
 
+    private fun isSpam(c: Conversation, blocked: Set<String>, words: String) =
+        c.key in blocked || Spam.suspected(c.address, c.snippet, words, c.known)
+
     private fun render() {
-        val shown = when (settings.filter) {
-            1 -> all.filter { !Sender.isBusiness(it.address) }
-            2 -> all.filter { Otp.find(it.snippet) != null }
-            3 -> all.filter { Sender.isBusiness(it.address) }
-            else -> all
+        val blocked = settings.blockedKeys
+        val words = settings.spamWords
+        val filter = settings.filter
+        val shown = if (filter == 4) all.filter { isSpam(it, blocked, words) } else {
+            val clean = all.filter { !isSpam(it, blocked, words) }
+            when (filter) {
+                1 -> clean.filter { !Sender.isBusiness(it.address) }
+                2 -> clean.filter { Otp.find(it.snippet) != null }
+                3 -> clean.filter { Sender.isBusiness(it.address) }
+                else -> clean
+            }
         }
         empty.text = when {
             !loaded -> "Loading conversations…"
-            settings.filter == 1 -> "No personal messages"
-            settings.filter == 2 -> "No conversations whose latest message is an OTP"
-            settings.filter == 3 -> "No business messages"
+            filter == 1 -> "No personal messages"
+            filter == 2 -> "No conversations whose latest message is an OTP"
+            filter == 3 -> "No business messages"
+            filter == 4 -> "No suspected spam or blocked senders"
             else -> "No messages"
         }
         adapter.set(shown)
@@ -156,22 +174,80 @@ class MainActivity : BaseActivity() {
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
-    /** Runs [work] on the write thread behind a small progress dialog, then hands the result to [done]. */
-    private fun runBusy(message: String, work: () -> Int, done: (Int) -> Unit) {
-        val pad = (24 * resources.displayMetrics.density).toInt()
+    private fun pad() = (24 * resources.displayMetrics.density).toInt()
+
+    /** Builds a delete plan on the write thread (counting only), then asks before deleting anything. */
+    private fun planThenConfirm(
+        title: String,
+        detail: String = "Kept senders and locked messages are skipped. This cannot be undone.",
+        planner: () -> SmsRepo.DeletePlan,
+        isCleanup: Boolean = false,
+    ) {
+        if (!requireDefault()) return
         val view = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(pad, pad, pad, pad)
+            setPadding(pad(), pad(), pad(), pad())
             addView(ProgressBar(this@MainActivity))
-            addView(TextView(this@MainActivity).apply { text = message; setPadding(pad, 0, 0, 0) })
+            addView(TextView(this@MainActivity).apply { text = "Counting messages…"; setPadding(pad(), 0, 0, 0) })
         }
-        val dialog = AlertDialog.Builder(this).setView(view).setCancelable(false).show()
+        val counting = AlertDialog.Builder(this).setView(view).setCancelable(false).show()
         SmsRepo.io.execute {
-            val n = try { work() } catch (e: Exception) { -1 }
+            val plan = try { planner() } catch (e: Exception) { null }
             runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                counting.dismiss()
+                val n = plan?.total ?: -1
+                if (n <= 0) { toast(if (n == 0) "Nothing to delete" else "Couldn't read messages"); return@runOnUiThread }
+                AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setMessage("Delete $n messages? $detail")
+                    .setPositiveButton("Delete $n") { _, _ -> runDelete(plan!!, isCleanup) }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+    }
+
+    /** Runs a plan in small batches with a progress bar. Cancel stops after the current batch; running it again continues. */
+    private fun runDelete(plan: SmsRepo.DeletePlan, isCleanup: Boolean) {
+        val total = plan.total
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = total }
+        val label = TextView(this).apply { text = "Deleted 0 of $total"; setPadding(0, pad() / 2, 0, 0) }
+        val view = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad(), pad(), pad(), pad() / 2)
+            addView(bar); addView(label)
+        }
+        val cancel = AtomicBoolean(false)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Deleting messages")
+            .setView(view)
+            .setCancelable(false)
+            .setNegativeButton("Stop", null)
+            .show()
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+            cancel.set(true); label.text = "Stopping after this batch…"
+        }
+        deleting = true
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        SmsRepo.io.execute {
+            val n = try {
+                SmsRepo.execute(this, plan, progress = { done, _ ->
+                    runOnUiThread { bar.progress = done; label.text = "Deleted $done of $total" }
+                }, cancelled = { cancel.get() })
+            } catch (e: Exception) { -1 }
+            if (n > 0) { if (isCleanup) settings.recordCleanup(n) else settings.recordDeleted(n) }
+            runOnUiThread {
+                deleting = false
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 if (!isFinishing) dialog.dismiss()
-                done(n)
+                toast(when {
+                    n < 0 -> "Delete failed. Run it again to continue."
+                    cancel.get() -> "Stopped after deleting $n. Run it again to continue."
+                    else -> "Deleted $n messages"
+                })
+                load()
             }
         }
     }
@@ -180,61 +256,46 @@ class MainActivity : BaseActivity() {
     private fun maybeOfferInitialCleanup() {
         if (settings.initialCleanupDone || cleanupCheckRunning || !SmsRepo.isDefault(this)) return
         cleanupCheckRunning = true
-        SmsRepo.io.execute {
-            val n = try { SmsRepo.cleanupCount(this, settings) } catch (e: Exception) { 0 }
-            runOnUiThread {
-                cleanupCheckRunning = false
-                settings.initialCleanupDone = true
-                if (n == 0 || isFinishing) return@runOnUiThread
-                val personal = if (settings.personalDays == 0) "kept" else "older than ${settings.personalDays} days"
-                AlertDialog.Builder(this)
-                    .setTitle("Clear the backlog?")
-                    .setMessage(
-                        "$n messages already match your auto-delete rules: business older than " +
-                            "${settings.businessDays} days, OTPs older than ${settings.otpHours} hours, personal $personal. " +
-                            "Kept senders and locked messages are skipped. This cannot be undone."
-                    )
-                    .setPositiveButton("Delete $n") { _, _ ->
-                        runBusy("Deleting $n messages…", { SmsRepo.cleanup(this, settings) }) { d ->
-                            toast(if (d < 0) "Delete failed" else "Deleted $d messages")
-                        }
-                    }
-                    .setNegativeButton("Not now", null)
-                    .show()
-            }
-        }
+        settings.initialCleanupDone = true
+        val personal = if (settings.personalDays == 0) "kept" else "older than ${settings.personalDays} days"
+        AlertDialog.Builder(this)
+            .setTitle("Clear the backlog?")
+            .setMessage(
+                "Delete old messages that already match your auto-delete rules (business older than " +
+                    "${settings.businessDays} days, OTPs older than ${settings.otpHours} hours, personal $personal)? " +
+                    "You'll see the count first."
+            )
+            .setPositiveButton("Check") { _, _ -> applyCleanupNow() }
+            .setNegativeButton("Not now", null)
+            .setOnDismissListener { cleanupCheckRunning = false }
+            .show()
     }
+
+    private fun applyCleanupNow() =
+        planThenConfirm("Apply cleanup rules", planner = { SmsRepo.planCleanup(this, settings) }, isCleanup = true)
 
     // ---- bulk delete ----
 
     private fun bulkDeleteMenu() {
         if (!requireDefault()) return
         val kinds = SmsRepo.Bulk.values()
+        val labels = kinds.map { it.label(settings) } + "Suspected spam and blocked senders"
         AlertDialog.Builder(this)
             .setTitle("Delete in bulk")
-            .setItems(kinds.map { it.label(settings) }.toTypedArray()) { _, i -> confirmBulk(kinds[i]) }
+            .setItems(labels.toTypedArray()) { _, i ->
+                if (i < kinds.size) planThenConfirm(labels[i], planner = { SmsRepo.planBulk(this, settings, kinds[i]) })
+                else deleteSpam()
+            }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
-    private fun confirmBulk(kind: SmsRepo.Bulk) {
-        runBusy("Counting…", { SmsRepo.bulkCount(this, settings, kind) }) { n ->
-            if (n <= 0) {
-                toast(if (n == 0) "Nothing to delete" else "Couldn't count messages")
-                return@runBusy
-            }
-            AlertDialog.Builder(this)
-                .setTitle(kind.label(settings))
-                .setMessage("Delete $n messages? Kept senders and locked messages are skipped. This cannot be undone.")
-                .setPositiveButton("Delete $n") { _, _ ->
-                    runBusy("Deleting $n messages…", { SmsRepo.bulkDelete(this, settings, kind) }) { d ->
-                        toast(if (d < 0) "Delete failed" else "Deleted $d messages")
-                    }
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        }
-    }
+    private fun deleteSpam() = planThenConfirm(
+        "Delete spam",
+        "Spam is guessed from phrases and links (Settings → Spam), never OTPs or saved contacts. " +
+            "Check the Spam tab first. Kept senders are skipped. This cannot be undone.",
+        { SmsRepo.planSpam(this, settings) }
+    )
 
     // ---- multi-select (long-press) ----
 
@@ -246,6 +307,8 @@ class MainActivity : BaseActivity() {
             menu.add(0, 2, 0, "Unmute")
             menu.add(0, 3, 0, "Keep forever")
             menu.add(0, 4, 0, "Stop keeping")
+            menu.add(0, 7, 0, "Block…")
+            menu.add(0, 8, 0, "Unblock")
             return true
         }
 
@@ -267,6 +330,8 @@ class MainActivity : BaseActivity() {
                 3 -> sel.forEach { settings.setKept(it.address, true) }
                 4 -> sel.forEach { settings.setKept(it.address, false) }
                 5 -> confirmDelete(sel)
+                7 -> blockAndDelete(sel)
+                8 -> { sel.forEach { settings.setBlocked(it.address, false) }; toast("Unblocked ${sel.size}") }
             }
             mode.finish()
             load()
@@ -282,15 +347,21 @@ class MainActivity : BaseActivity() {
     }
 
     private fun confirmDelete(sel: List<Conversation>) {
+        if (sel.isEmpty()) return
+        val ids = sel.flatMap { it.threadIds }.toLongArray()
+        planThenConfirm("Delete ${sel.size} conversation(s)", "This cannot be undone.", { SmsRepo.planThreads(this, ids) })
+    }
+
+    private fun blockAndDelete(sel: List<Conversation>) {
         if (sel.isEmpty() || !requireDefault()) return
-        val total = sel.sumOf { it.count }
         AlertDialog.Builder(this)
-            .setMessage("Delete ${sel.size} conversation(s), $total message(s)? This cannot be undone.")
-            .setPositiveButton("Delete") { _, _ ->
-                runBusy("Deleting $total messages…", {
-                    val ids = sel.flatMap { it.threadIds }.toLongArray()
-                    SmsRepo.deleteThreads(this, ids).also { settings.recordDeleted(it) }
-                }) { d -> toast(if (d < 0) "Delete failed" else "Deleted $d messages") }
+            .setTitle("Block ${sel.size} sender(s)?")
+            .setMessage("New messages from them will be discarded without a notification. You can unblock from the Spam tab.")
+            .setPositiveButton("Block") { _, _ ->
+                sel.forEach { settings.setBlocked(it.address, true) }
+                val ids = sel.flatMap { it.threadIds }.toLongArray()
+                planThenConfirm("Delete their messages too?", "This cannot be undone.", { SmsRepo.planThreads(this, ids) })
+                render()
             }
             .setNegativeButton("Cancel", null)
             .show()
@@ -310,17 +381,8 @@ class MainActivity : BaseActivity() {
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
             10 -> bulkDeleteMenu()
-            11 -> if (requireDefault()) runBusy("Cleaning up…", { SmsRepo.cleanup(this, settings) }) { n ->
-                toast(if (n < 0) "Cleanup failed" else "Deleted $n old message(s)")
-            }
-            12 -> if (requireDefault()) AlertDialog.Builder(this)
-                .setMessage("Delete every message from muted senders? Kept senders and locked messages are skipped. This cannot be undone.")
-                .setPositiveButton("Delete") { _, _ ->
-                    runBusy("Deleting…", { SmsRepo.deleteSilenced(this, settings) }) { n ->
-                        toast(if (n < 0) "Delete failed" else "Deleted $n message(s)")
-                    }
-                }
-                .setNegativeButton("Cancel", null).show()
+            11 -> applyCleanupNow()
+            12 -> planThenConfirm("Delete all from muted senders", planner = { SmsRepo.planSilenced(this, settings) })
             13 -> startExport()
             14 -> startActivity(Intent(this, SettingsActivity::class.java))
             else -> return super.onOptionsItemSelected(item)
@@ -357,9 +419,11 @@ class MainActivity : BaseActivity() {
                 val uri = data?.data
                 if (resultCode == RESULT_OK && uri != null) {
                     val keys = if (exportAll) null else settings.keptKeys
-                    runBusy("Exporting…", {
-                        contentResolver.openOutputStream(uri)?.use { SmsRepo.export(this, it, keys) } ?: 0
-                    }) { n -> toast(if (n < 0) "Export failed" else "Exported $n messages. The file is not encrypted; store it carefully.") }
+                    toast("Exporting…")
+                    SmsRepo.io.execute {
+                        val n = try { contentResolver.openOutputStream(uri)?.use { SmsRepo.export(this, it, keys) } ?: 0 } catch (e: Exception) { -1 }
+                        runOnUiThread { toast(if (n < 0) "Export failed" else "Exported $n messages. The file is not encrypted; store it carefully.") }
+                    }
                 }
                 return
             }
@@ -385,7 +449,8 @@ class MainActivity : BaseActivity() {
             snippet.text = c.snippet
             snippet.setTypeface(null, if (unread) Typeface.BOLD else Typeface.NORMAL)
             v.findViewById<TextView>(R.id.date).text = Fmt.date(this@MainActivity, c.date)
-            v.findViewById<TextView>(R.id.muted).text = (if (c.kept) "🔒" else "") + (if (c.silenced) "🔕" else "")
+            v.findViewById<TextView>(R.id.muted).text =
+                (if (settings.isBlocked(c.address)) "🚫" else "") + (if (c.kept) "🔒" else "") + (if (c.silenced) "🔕" else "")
             v.findViewById<View>(R.id.unread_dot).visibility = if (unread) View.VISIBLE else View.GONE
             return v
         }

@@ -78,6 +78,36 @@ object Otp {
     }
 }
 
+/**
+ * On-device spam heuristic. Deliberately simple and conservative: it only *suggests* spam; the user
+ * reviews the Spam filter before deleting, and it never applies to OTPs or saved contacts.
+ */
+object Spam {
+    private val link = Regex(
+        "(https?://|www\\.|\\b(bit\\.ly|tinyurl\\.com|cutt\\.ly|rb\\.gy|is\\.gd|t\\.ly|wa\\.me|t\\.me)/)",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Starting list; editable in Settings. */
+    const val DEFAULT_WORDS =
+        "lottery, you have won, you won, prize money, lucky draw, part time job, part-time job, work from home, " +
+            "daily income, earn upto, earn up to, loan approved, pre-approved loan, instant loan, " +
+            "update your kyc, kyc update, kyc expired, kyc pending, account will be blocked, " +
+            "will be disconnected, claim now, claim your, free gift"
+
+    /**
+     * [knownContact]: true = saved contact (never spam), false = unknown number, null = can't tell.
+     * Rules: a spam phrase from anyone, or a link from an unknown personal number (registered businesses
+     * send from sender IDs, so links from random 10-digit numbers are a common scam pattern).
+     */
+    fun suspected(address: String?, body: String?, words: String, knownContact: Boolean?): Boolean {
+        if (body.isNullOrEmpty() || knownContact == true) return false
+        if (Otp.find(body) != null) return false
+        if (Settings.containsAny(body, words)) return true
+        return knownContact == false && !Sender.isBusiness(address) && link.containsMatchIn(body)
+    }
+}
+
 /** User settings, per-sender overrides, keyword rules and cleanup stats. */
 class Settings(ctx: Context) {
     private val p: SharedPreferences = ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -109,6 +139,10 @@ class Settings(ctx: Context) {
     var discardWords by str("discard_words", "")
     var discardPromo by bool("discard_promo", false)
 
+    // Spam
+    var spamWords by str("spam_words", Spam.DEFAULT_WORDS)
+    var discardSpam by bool("discard_spam", false)
+
     // Privacy
     var appLock by bool("app_lock", false)
     var secureScreen by bool("secure_screen", true)
@@ -120,7 +154,7 @@ class Settings(ctx: Context) {
     var personalDays by int("personal_days", 0)
 
     // UI state
-    var filter by int("filter", 0)          // 0 all, 1 personal, 2 OTP, 3 business
+    var filter by int("filter", 0)          // 0 all, 1 personal, 2 OTP, 3 business, 4 spam
     var sendSubId by int("send_sub_id", -1) // -1 = system default SIM
     var initialCleanupDone by bool("initial_cleanup_done", false)
 
@@ -145,6 +179,19 @@ class Settings(ctx: Context) {
         val k = Sender.key(address)
         if (kept) s.add(k) else s.remove(k)
         p.edit().putStringSet("kept", s).apply()
+    }
+
+    /** Blocked senders: new messages are discarded on arrival. Separate from the phone's call blocklist. */
+    val blockedKeys: Set<String> get() = p.getStringSet("blocked", emptySet()) ?: emptySet()
+
+    fun isBlocked(address: String?) = Sender.key(address) in blockedKeys
+
+    fun setBlocked(address: String?, blocked: Boolean) {
+        val s = blockedKeys.toMutableSet()
+        val k = Sender.key(address)
+        if (blocked) s.add(k) else s.remove(k)
+        p.edit().putStringSet("blocked", s).apply()
+        if (blocked) setKept(address, false)
     }
 
     // Stats
