@@ -404,6 +404,8 @@ object SmsRepo {
             throw e
         } finally {
             if (deleted > 0) cache = null
+            // Remember this phone's per-row cost so the next confirmation can estimate the time up front.
+            if (processed >= 5) Settings(ctx).msPerRow = ((SystemClock.elapsedRealtime() - started) / processed).toInt().coerceAtLeast(1)
         }
         Diag.log("delete done: $deleted rows in ${(SystemClock.elapsedRealtime() - started) / 1000} s")
         return deleted

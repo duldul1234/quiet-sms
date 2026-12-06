@@ -217,12 +217,18 @@ class MainActivity : BaseActivity() {
                 counting.dismiss()
                 val n = plan?.total ?: -1
                 if (n <= 0) { toast(if (n == 0) "Nothing to delete" else "Couldn't read messages"); return@runOnUiThread }
-                AlertDialog.Builder(this)
+                // Estimate from this phone's measured speed (shown once something has been deleted before).
+                val estSecs = if (settings.msPerRow > 0) n.toLong() * settings.msPerRow / 1000 else -1L
+                val slow = estSecs > 3 * 3600
+                val estimate = if (estSecs < 0) "" else "\n\nEstimated time on this phone: ${eta(estSecs)}." +
+                    (if (slow) " For this many, Fresh start is much faster." else "")
+                val b = AlertDialog.Builder(this)
                     .setTitle(title)
-                    .setMessage("Delete $n messages? $detail")
+                    .setMessage("Delete $n messages? $detail$estimate")
                     .setPositiveButton("Delete $n") { _, _ -> runDelete(plan!!, isCleanup) }
                     .setNegativeButton("Cancel", null)
-                    .show()
+                if (slow) b.setNeutralButton("Fresh start…") { _, _ -> freshStartIntro() }
+                b.show()
             }
         }
     }
