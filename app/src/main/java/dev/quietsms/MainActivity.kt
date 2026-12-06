@@ -11,6 +11,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.net.Uri
 import android.provider.Telephony
 import android.view.ActionMode
 import android.view.Gravity
@@ -51,6 +53,7 @@ class MainActivity : BaseActivity() {
     private var cleanupCheckRunning = false
     @Volatile private var deleting = false
     private var loadRunning = false
+    private var restoreAsked = false
     private var loadAgain = false
     private var exportAll = false
 
@@ -93,7 +96,7 @@ class MainActivity : BaseActivity() {
         refreshBanner()
         contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
         load()
-        maybeOfferInitialCleanup()
+        if (settings.backupCount > 0) offerRestore() else maybeOfferInitialCleanup()
     }
 
     override fun onPause() {
@@ -114,8 +117,12 @@ class MainActivity : BaseActivity() {
         if (loadRunning) { loadAgain = true; return }
         loadRunning = true
         val seq = ++loadSeq
+        // If the phone's database is busy (e.g. finishing a delete), say so instead of a silent spinner.
+        handler.postDelayed({
+            if (loadRunning && !loaded) empty.text = "Waiting for the phone's message database…\nIt may still be finishing a delete. This clears by itself."
+        }, 4000)
         SmsRepo.reader.execute {
-            val data = try { SmsRepo.conversations(this, settings) } catch (e: Exception) { emptyList() }
+            val data = try { SmsRepo.conversations(this, settings) } catch (e: Exception) { Diag.error("inbox load", e); emptyList() }
             val names = Contacts.enabled(this)
             data.forEach {
                 it.known = Contacts.isKnown(this, it.address)
@@ -199,11 +206,14 @@ class MainActivity : BaseActivity() {
             addView(ProgressBar(this@MainActivity))
             addView(TextView(this@MainActivity).apply { text = "Counting messages…"; setPadding(pad(), 0, 0, 0) })
         }
-        val counting = AlertDialog.Builder(this).setView(view).setCancelable(false).show()
+        val abandoned = AtomicBoolean(false)
+        // Cancellable: counting waits on the phone's database, which may be busy.
+        val counting = AlertDialog.Builder(this).setView(view).setCancelable(false)
+            .setNegativeButton("Cancel") { _, _ -> abandoned.set(true) }.show()
         SmsRepo.io.execute {
-            val plan = try { planner() } catch (e: Exception) { null }
+            val plan = try { Diag.timed("plan: $title") { planner() } } catch (e: Exception) { Diag.error("plan: $title", e); null }
             runOnUiThread {
-                if (isFinishing) return@runOnUiThread
+                if (isFinishing || abandoned.get()) return@runOnUiThread
                 counting.dismiss()
                 val n = plan?.total ?: -1
                 if (n <= 0) { toast(if (n == 0) "Nothing to delete" else "Couldn't read messages"); return@runOnUiThread }
@@ -217,15 +227,19 @@ class MainActivity : BaseActivity() {
         }
     }
 
-    /** Runs a plan in small batches with a progress bar. Cancel stops after the current batch; running it again continues. */
+    /**
+     * Runs a plan in self-sizing batches with progress, speed and time left. Stop closes the dialog at once;
+     * the one batch already inside the phone's database finishes in the background. Running it again continues.
+     */
     private fun runDelete(plan: SmsRepo.DeletePlan, isCleanup: Boolean) {
         val total = plan.total
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = total }
-        val label = TextView(this).apply { text = "Deleted 0 of $total"; setPadding(0, pad() / 2, 0, 0) }
+        val label = TextView(this).apply { text = "Starting… the first batch is small to measure your phone's speed."; setPadding(0, pad() / 2, 0, 0) }
+        val warn = TextView(this).apply { visibility = View.GONE; setPadding(0, pad() / 2, 0, 0) }
         val view = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad(), pad(), pad(), pad() / 2)
-            addView(bar); addView(label)
+            addView(bar); addView(label); addView(warn)
         }
         val cancel = AtomicBoolean(false)
         val dialog = AlertDialog.Builder(this)
@@ -235,26 +249,192 @@ class MainActivity : BaseActivity() {
             .setNegativeButton("Stop", null)
             .show()
         dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
-            cancel.set(true); label.text = "Stopping after this batch…"
+            cancel.set(true)
+            dialog.dismiss()
+            toast("Stopping. The batch already in progress finishes in the background.")
         }
         deleting = true
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val started = SystemClock.elapsedRealtime()
         SmsRepo.io.execute {
             val n = try {
                 SmsRepo.execute(this, plan, progress = { done, _ ->
-                    runOnUiThread { bar.progress = done; label.text = "Deleted $done of $total" }
+                    val secs = (SystemClock.elapsedRealtime() - started) / 1000.0
+                    val rate = if (secs > 0) done / secs else 0.0
+                    val left = if (rate > 0) ((total - done) / rate).toLong() else -1L
+                    runOnUiThread {
+                        if (!dialog.isShowing) return@runOnUiThread
+                        bar.progress = done
+                        label.text = "Deleted $done of $total\n${"%.1f".format(rate)} per second · ${eta(left)} left"
+                        // A very slow store: point to the fast route instead of letting this run for days.
+                        if (secs > 20 && left > 3 * 3600) {
+                            warn.visibility = View.VISIBLE
+                            warn.text = "Your phone's message database is deleting slowly. For a backlog this big, " +
+                                "⋮ → Fresh start is much faster. You can Stop now; nothing is lost."
+                        }
+                    }
                 }, cancelled = { cancel.get() })
             } catch (e: Exception) { -1 }
             if (n > 0) { if (isCleanup) settings.recordCleanup(n) else settings.recordDeleted(n) }
             runOnUiThread {
                 deleting = false
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                if (!isFinishing) dialog.dismiss()
+                if (dialog.isShowing && !isFinishing) dialog.dismiss()
                 toast(when {
-                    n < 0 -> "Delete failed. Run it again to continue."
+                    n < 0 -> "Delete failed. Settings → Diagnostics has details."
                     cancel.get() -> "Stopped after deleting $n. Run it again to continue."
                     else -> "Deleted $n messages"
                 })
+                load()
+            }
+        }
+    }
+
+    private fun eta(secs: Long): String = when {
+        secs < 0 -> "estimating time"
+        secs < 90 -> "about $secs s"
+        secs < 5400 -> "about ${secs / 60} min"
+        secs < 48 * 3600 -> "about ${secs / 3600} h"
+        else -> "about ${secs / 86400} days"
+    }
+
+    // ---- fresh start: back up personal → user clears the SMS store → restore ----
+
+    private fun freshStartIntro() {
+        if (!requireDefault()) return
+        if (settings.backupCount > 0) { offerRestore(force = true); return }
+        AlertDialog.Builder(this)
+            .setTitle("Fresh start (fast cleanup)")
+            .setMessage(
+                "Deleting a very large backlog one message at a time can take days on some phones. This is faster:\n\n" +
+                    "1. Quiet SMS backs up your personal messages and kept senders (text only) inside the app.\n" +
+                    "2. You clear Android's \"Phone and Messaging Storage\". This erases ALL SMS and MMS on the phone instantly.\n" +
+                    "3. Quiet SMS puts your personal messages back.\n\n" +
+                    "Business messages, OTPs and MMS pictures are not kept. Chats inside Google Messages' chat features (RCS) are not affected. " +
+                    "Clearing that storage can also reset mobile-data settings (APN), which usually come back on their own."
+            )
+            .setPositiveButton("Back up personal messages") { _, _ -> runBackup() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun runBackup() {
+        val label = TextView(this).apply { text = "Backing up personal messages…"; setPadding(pad(), pad(), pad(), pad()) }
+        val dialog = AlertDialog.Builder(this).setView(label).setCancelable(false).show()
+        SmsRepo.io.execute {
+            val n = try {
+                SmsRepo.backupPersonal(this, settings) { done -> runOnUiThread { label.text = "Backing up personal messages… $done" } }
+            } catch (e: Exception) { Diag.error("backup", e); -1 }
+            runOnUiThread {
+                if (!isFinishing) dialog.dismiss()
+                when {
+                    n < 0 -> toast("Backup failed. Nothing was changed. Settings → Diagnostics has details.")
+                    n == 0 -> toast("No personal messages found to back up")
+                    else -> showClearStorageSteps(n)
+                }
+            }
+        }
+    }
+
+    private fun showClearStorageSteps(n: Int) {
+        AlertDialog.Builder(this)
+            .setTitle("Backed up $n messages")
+            .setMessage(
+                "Now clear the SMS store:\n\n" +
+                    "1. Tap Open below. If it doesn't open, go to Settings → Apps → ⋮ Show system → \"Phone and Messaging Storage\".\n" +
+                    "2. Storage → Clear storage (or Clear data).\n" +
+                    "3. Come back to Quiet SMS. It will offer to restore your $n messages.\n\n" +
+                    "If Clear storage is greyed out, your phone doesn't allow this route: tap Discard backup and use Delete in bulk instead.\n\n" +
+                    "Optional: save a copy of the backup to your files first."
+            )
+            .setPositiveButton("Open") { _, _ -> openTelephonyStorage() }
+            .setNeutralButton("Save a copy…") { _, _ -> saveBackupCopy() }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    private fun openTelephonyStorage() {
+        try {
+            startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:com.android.providers.telephony")))
+        } catch (e: Exception) {
+            Diag.error("open telephony settings", e)
+            startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_APPLICATIONS_SETTINGS))
+        }
+    }
+
+    private fun saveBackupCopy() {
+        startActivityForResult(
+            Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/json").putExtra(Intent.EXTRA_TITLE, "quiet-sms-personal-backup.jsonl"),
+            REQ_BACKUP_COPY
+        )
+    }
+
+    /** After the store was cleared, offer to put the backup back. [force] = opened from the menu. */
+    private fun offerRestore(force: Boolean = false) {
+        if (settings.backupCount == 0 || restoreAsked && !force || !SmsRepo.isDefault(this)) return
+        restoreAsked = true
+        SmsRepo.reader.execute {
+            val now = try { SmsRepo.totalCount(this) } catch (e: Exception) { -1 }
+            runOnUiThread {
+                if (isFinishing) return@runOnUiThread
+                val pre = settings.backupPreTotal
+                val cleared = now in 0..maxOf(1000, pre / 20)
+                if (!cleared && !force) return@runOnUiThread
+                val left = settings.backupCount - settings.restoredUpTo
+                AlertDialog.Builder(this)
+                    .setTitle(if (cleared) "Restore $left personal messages?" else "Backup waiting")
+                    .setMessage(
+                        if (cleared) "The SMS store looks cleared. Put your backed-up personal messages back?"
+                        else "The SMS store still has $now messages, so it doesn't look cleared yet. Restoring now would create duplicates."
+                    )
+                    .setPositiveButton(if (cleared) "Restore" else "Show steps again") { _, _ ->
+                        if (cleared) runRestore() else showClearStorageSteps(settings.backupCount)
+                    }
+                    .setNeutralButton("Discard backup") { _, _ -> confirmDiscardBackup() }
+                    .setNegativeButton("Later", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun confirmDiscardBackup() {
+        AlertDialog.Builder(this)
+            .setMessage("Delete the backup of ${settings.backupCount} personal messages? Do this only if you didn't clear the SMS store, or saved a copy.")
+            .setPositiveButton("Discard") { _, _ -> SmsRepo.discardBackup(this, settings) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun runRestore() {
+        val total = settings.backupCount
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = total; progress = settings.restoredUpTo }
+        val label = TextView(this).apply { text = "Restoring…"; setPadding(0, pad() / 2, 0, 0) }
+        val view = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad(), pad(), pad(), pad() / 2)
+            addView(bar); addView(label)
+        }
+        val cancel = AtomicBoolean(false)
+        val dialog = AlertDialog.Builder(this).setTitle("Restoring messages").setView(view).setCancelable(false)
+            .setNegativeButton("Pause", null).show()
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+            cancel.set(true); dialog.dismiss(); toast("Paused. Restore continues from here next time.")
+        }
+        deleting = true // same reason: avoid reloading the inbox after every chunk
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        SmsRepo.io.execute {
+            val n = try {
+                SmsRepo.restoreBackup(this, settings, { done, t ->
+                    runOnUiThread { if (dialog.isShowing) { bar.progress = done; label.text = "Restored $done of $t" } }
+                }, { cancel.get() })
+            } catch (e: Exception) { Diag.error("restore", e); -1 }
+            runOnUiThread {
+                deleting = false
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                if (dialog.isShowing && !isFinishing) dialog.dismiss()
+                if (n < 0) toast("Restore stopped by an error. Open ⋮ → Fresh start to continue.")
+                else if (!cancel.get()) toast("Restored $n messages")
                 load()
             }
         }
@@ -379,6 +559,7 @@ class MainActivity : BaseActivity() {
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menu.add(0, 10, 0, "Delete in bulk…")
+        menu.add(0, 15, 0, "Fresh start (fast cleanup)…")
         menu.add(0, 11, 0, "Apply cleanup rules now")
         menu.add(0, 12, 0, "Delete all from muted senders")
         menu.add(0, 13, 0, "Export to file")
@@ -389,6 +570,7 @@ class MainActivity : BaseActivity() {
     override fun onOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
             10 -> bulkDeleteMenu()
+            15 -> freshStartIntro()
             11 -> applyCleanupNow()
             12 -> planThenConfirm("Delete all from muted senders", planner = { SmsRepo.planSilenced(this, settings) })
             13 -> startExport()
@@ -423,6 +605,19 @@ class MainActivity : BaseActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         when (requestCode) {
             REQ_ROLE -> { refreshBanner(); load(); return }
+            REQ_BACKUP_COPY -> {
+                val uri = data?.data
+                if (resultCode == RESULT_OK && uri != null) SmsRepo.io.execute {
+                    val ok = try {
+                        contentResolver.openOutputStream(uri)?.use { out -> SmsRepo.backupFile(this).inputStream().use { it.copyTo(out) } } != null
+                    } catch (e: Exception) { Diag.error("save backup copy", e); false }
+                    runOnUiThread {
+                        toast(if (ok) "Backup copy saved. It isn't encrypted; store it carefully." else "Couldn't save the copy")
+                        showClearStorageSteps(settings.backupCount)
+                    }
+                }
+                return
+            }
             REQ_EXPORT -> {
                 val uri = data?.data
                 if (resultCode == RESULT_OK && uri != null) {
@@ -478,5 +673,6 @@ class MainActivity : BaseActivity() {
         private const val REQ_ROLE = 1
         private const val REQ_NOTIF = 2
         private const val REQ_EXPORT = 3
+        private const val REQ_BACKUP_COPY = 4
     }
 }

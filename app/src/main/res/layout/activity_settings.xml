@@ -109,6 +109,30 @@
                 android:paddingTop="8dp"
                 android:text="Checking…"
                 android:textIsSelectable="true" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/share_diag"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Share diagnostics" />
+
+                <Button
+                    android:id="@+id/clear_diag"
+                    style="?android:attr/borderlessButtonStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:text="Clear log" />
+            </LinearLayout>
+
+            <TextView style="@style/Hint"
+                android:text="The log records timings, counts and errors only — no message text, numbers or sender IDs. Nothing is sent unless you share it." />
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

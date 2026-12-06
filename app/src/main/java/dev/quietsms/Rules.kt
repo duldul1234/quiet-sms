@@ -168,6 +168,11 @@ class Settings(ctx: Context) {
     var sendSubId by int("send_sub_id", -1) // -1 = system default SIM
     var initialCleanupDone by bool("initial_cleanup_done", false)
 
+    // Fresh start (backup → user clears the SMS store → restore)
+    var backupCount by int("backup_count", 0)        // messages in the backup file, 0 = no backup
+    var backupPreTotal by int("backup_pre_total", 0) // store size when the backup was made
+    var restoredUpTo by int("restored_up_to", 0)     // lines restored so far (resumable)
+
     fun isSilenced(address: String?): Boolean =
         when (p.getString("mode_" + Sender.key(address), null)) {
             "mute" -> true

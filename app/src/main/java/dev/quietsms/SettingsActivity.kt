@@ -3,6 +3,7 @@ package dev.quietsms
 import android.Manifest
 import android.app.KeyguardManager
 import android.app.role.RoleManager
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -77,6 +78,28 @@ class SettingsActivity : BaseActivity() {
 
         showStats()
         showDiagnostics()
+
+        findViewById<Button>(R.id.share_diag).setOnClickListener {
+            Toast.makeText(this, "Preparing diagnostics…", Toast.LENGTH_SHORT).show()
+            // Its own thread: the report waits (max 8 s) on the database, and must not queue behind a delete.
+            Thread {
+                val text = Diag.report(this).takeLast(150_000)
+                runOnUiThread {
+                    startActivity(
+                        Intent.createChooser(
+                            Intent(Intent.ACTION_SEND).setType("text/plain")
+                                .putExtra(Intent.EXTRA_SUBJECT, "Quiet SMS diagnostics")
+                                .putExtra(Intent.EXTRA_TEXT, text),
+                            "Share diagnostics"
+                        )
+                    )
+                }
+            }.start()
+        }
+        findViewById<Button>(R.id.clear_diag).setOnClickListener {
+            Diag.clear()
+            Toast.makeText(this, "Log cleared", Toast.LENGTH_SHORT).show()
+        }
     }
 
     /** Facts to share when something misbehaves (no message content). */
@@ -91,10 +114,10 @@ class SettingsActivity : BaseActivity() {
         diag.text = "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}\n" +
             "SMS role held: $roleHeld\nSystem default SMS app: $legacy\nTreated as default: ${SmsRepo.isDefault(this)}\n" +
             "Last inbox load: $load\nMessages stored: counting…"
-        SmsRepo.reader.execute {
+        Thread {
             val total = try { SmsRepo.totalCount(this).toString() } catch (e: Exception) { "unknown" }
             runOnUiThread { diag.text = diag.text.toString().replace("counting…", total) }
-        }
+        }.start()
     }
 
     private fun hasPermission(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED

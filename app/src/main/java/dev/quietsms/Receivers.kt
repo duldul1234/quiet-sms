@@ -74,7 +74,10 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 // Silenced messages are stored as already-read: no unread badge, no notification.
                 val uri = SmsRepo.insertIncoming(ctx, address, body, first.timestampMillis, subId, first.serviceCenterAddress, read = !show)
                 if (show) Notifier.show(ctx, address, body, otp, uri)
+                Diag.log("sms in: ${if (Sender.isBusiness(address)) "business" else "personal"}, otp=${code != null}, spam=$spam, notified=$show, stored=${uri != null}")
                 CleanupJob.schedule(ctx)
+            } catch (e: Exception) {
+                Diag.error("sms receive", e)
             } finally {
                 pending.finish()
             }
@@ -127,7 +130,15 @@ class CleanupJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         stopped = false
         SmsRepo.io.execute {
-            try { SmsRepo.cleanup(this, Settings(this)) { stopped } } finally { if (!stopped) jobFinished(params, false) }
+            Diag.log("cleanup job start")
+            try {
+                SmsRepo.cleanup(this, Settings(this)) { stopped }
+            } catch (e: Exception) {
+                Diag.error("cleanup job", e)
+            } finally {
+                Diag.log("cleanup job end (interrupted=$stopped)")
+                if (!stopped) jobFinished(params, false)
+            }
         }
         return true
     }

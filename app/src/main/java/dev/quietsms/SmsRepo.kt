@@ -82,9 +82,11 @@ object SmsRepo {
         val result = try {
             conversationsFast(ctx, settings).also { lastLoadPath = "threads table" }
         } catch (e: Exception) {
+            Diag.error("inbox fast path", e)
             conversationsSlow(ctx, settings).also { lastLoadPath = "full scan fallback (${e.javaClass.simpleName})" }
         }
         lastLoadMs = SystemClock.elapsedRealtime() - t0
+        Diag.log("inbox load: ${result.size} conversations in $lastLoadMs ms via $lastLoadPath")
         cache = result
         return result
     }
@@ -321,8 +323,12 @@ object SmsRepo {
         val total: Int get() = jobs.sumOf { it.ids.size }
     }
 
-    private const val RANGE_BATCH = 2000
-    private const val ID_BATCH = 500
+    // Batches size themselves: start tiny, then grow or shrink so each delete call takes ~1–3 s.
+    // On phones where the store is very slow per row, this keeps Stop responsive and the database
+    // never locked for long; on fast phones it quickly grows to the caps.
+    private const val START_BATCH = 20
+    private const val RANGE_CAP = 2000
+    private const val ID_CAP = 500
 
     /** Matching ids, ascending. One small column, so even a million rows is only a few MB. */
     private fun scanIds(ctx: Context, where: String?, args: Array<String>?): LongArray {
@@ -349,32 +355,57 @@ object SmsRepo {
         progress: (done: Int, total: Int) -> Unit = { _, _ -> },
         cancelled: () -> Boolean = { false },
     ): Int {
-        if (!isDefault(ctx)) return 0
+        if (!isDefault(ctx)) { Diag.log("delete skipped: not default SMS app"); return 0 }
         val total = plan.total
+        val started = SystemClock.elapsedRealtime()
+        Diag.log("delete start: $total rows in ${plan.jobs.size} job(s)")
         var processed = 0
         var deleted = 0
-        for (job in plan.jobs) {
-            val ids = job.ids
-            var i = 0
-            while (i < ids.size) {
-                if (cancelled()) return deleted
-                if (job.where == null) {
-                    val end = minOf(i + ID_BATCH, ids.size)
-                    deleted += ctx.contentResolver.delete(URI, "${Sms._ID} IN (${ids.copyOfRange(i, end).joinToString(",")})", null)
+        var batch = START_BATCH
+        var batches = 0
+        try {
+            for (job in plan.jobs) {
+                val ids = job.ids
+                val cap = if (job.where == null) ID_CAP else RANGE_CAP
+                var i = 0
+                while (i < ids.size) {
+                    if (cancelled()) {
+                        Diag.log("delete stopped by user: $deleted deleted of $total")
+                        return deleted
+                    }
+                    val end = minOf(i + batch, ids.size)
+                    val t0 = SystemClock.elapsedRealtime()
+                    val n = if (job.where == null) {
+                        ctx.contentResolver.delete(URI, "${Sms._ID} IN (${ids.copyOfRange(i, end).joinToString(",")})", null)
+                    } else {
+                        val args = (job.args ?: emptyArray()) + arrayOf(ids[i].toString(), ids[end - 1].toString())
+                        ctx.contentResolver.delete(URI, "(${job.where}) AND ${Sms._ID} BETWEEN ? AND ?", args)
+                    }
+                    val ms = SystemClock.elapsedRealtime() - t0
+                    deleted += n
                     processed += end - i
+                    batches++
+                    // Log the first few batches and then every 25th, so the log shows the real per-row cost.
+                    if (batches <= 5 || batches % 25 == 0) {
+                        Diag.log("delete batch #$batches: ${end - i} rows (${n} removed) in $ms ms; ${ms / maxOf(1, end - i)} ms/row")
+                    }
+                    batch = when {
+                        ms < 1000 -> minOf(batch * 2, cap)
+                        ms > 3000 -> maxOf(batch / 2, 1)
+                        else -> batch
+                    }
                     i = end
-                } else {
-                    val end = minOf(i + RANGE_BATCH, ids.size)
-                    val args = (job.args ?: emptyArray()) + arrayOf(ids[i].toString(), ids[end - 1].toString())
-                    deleted += ctx.contentResolver.delete(URI, "(${job.where}) AND ${Sms._ID} BETWEEN ? AND ?", args)
-                    processed += end - i
-                    i = end
+                    progress(processed, total)
                 }
-                progress(processed, total)
             }
+            plan.afterwards?.let { if (!cancelled()) deleted += it(ctx) }
+        } catch (e: Exception) {
+            Diag.error("delete after $deleted rows", e)
+            throw e
+        } finally {
+            if (deleted > 0) cache = null
         }
-        plan.afterwards?.let { if (!cancelled()) deleted += it(ctx) }
-        if (deleted > 0) cache = null
+        Diag.log("delete done: $deleted rows in ${(SystemClock.elapsedRealtime() - started) / 1000} s")
         return deleted
     }
 
@@ -495,6 +526,97 @@ object SmsRepo {
         s.recordCleanup(n)
         cache = null
         return n
+    }
+
+    // ---------------------------------------------------------------- fresh start (backup → clear store → restore)
+    //
+    // Deleting a huge backlog row by row can take days on some phones. Clearing Android's
+    // "Phone and Messaging Storage" empties the whole SMS store instantly, so: back up the personal
+    // messages (and kept senders) to private app storage, the user clears the store, then we restore.
+
+    fun backupFile(ctx: Context) = java.io.File(ctx.filesDir, "fresh-start-backup.jsonl")
+
+    /** Writes personal and kept-sender SMS (received and sent) as JSON lines. Returns the count. */
+    fun backupPersonal(ctx: Context, s: Settings, progress: (Int) -> Unit = {}): Int {
+        val keptThreads = if (s.keptKeys.isEmpty()) emptyList() else conversations(ctx, s).filter { it.kept }.flatMap { it.threadIds }
+        val where = "(NOT $BIZ" + (if (keptThreads.isEmpty()) "" else " OR ${Sms.THREAD_ID} IN (${keptThreads.joinToString(",")})") +
+            ") AND ${Sms.TYPE} IN (${Sms.MESSAGE_TYPE_INBOX}, ${Sms.MESSAGE_TYPE_SENT})"
+        val tmp = java.io.File(ctx.filesDir, "fresh-start-backup.tmp")
+        var n = 0
+        Diag.timed("backup personal") {
+            tmp.bufferedWriter().use { w ->
+                ctx.contentResolver.query(
+                    URI, arrayOf(Sms.ADDRESS, Sms.BODY, Sms.DATE, Sms.DATE_SENT, Sms.TYPE, Sms.READ, Sms.SUBSCRIPTION_ID),
+                    where, null, "${Sms.DATE} ASC"
+                )?.use { c ->
+                    while (c.moveToNext()) {
+                        val o = org.json.JSONObject()
+                            .put("a", c.getString(0).orEmpty()).put("b", c.getString(1).orEmpty())
+                            .put("d", c.getLong(2)).put("ds", c.getLong(3)).put("t", c.getInt(4))
+                            .put("r", c.getInt(5)).put("s", c.getInt(6))
+                        w.write(o.toString()); w.write("\n")
+                        if (++n % 500 == 0) progress(n)
+                    }
+                } ?: throw IllegalStateException("SMS store unavailable")
+            }
+        }
+        // Only replace a previous backup once the new one is complete.
+        if (!tmp.renameTo(backupFile(ctx))) { backupFile(ctx).delete(); tmp.renameTo(backupFile(ctx)) }
+        s.backupCount = n
+        s.backupPreTotal = totalCount(ctx)
+        s.restoredUpTo = 0
+        Diag.log("backup written: $n messages; store had ${s.backupPreTotal}")
+        return n
+    }
+
+    /** Re-inserts the backup from where it left off. Resumable; deletes the file when complete. Returns rows inserted. */
+    fun restoreBackup(ctx: Context, s: Settings, progress: (done: Int, total: Int) -> Unit, cancelled: () -> Boolean): Int {
+        if (!isDefault(ctx)) return 0
+        val f = backupFile(ctx)
+        if (!f.exists()) return 0
+        val total = s.backupCount
+        var line = 0
+        var inserted = 0
+        val chunk = ArrayList<ContentValues>(200)
+        fun flush() {
+            if (chunk.isEmpty()) return
+            inserted += ctx.contentResolver.bulkInsert(URI, chunk.toTypedArray())
+            chunk.clear()
+            s.restoredUpTo = line
+            progress(line, total)
+        }
+        Diag.log("restore start at line ${s.restoredUpTo} of $total")
+        f.bufferedReader().useLines { lines ->
+            for (text in lines) {
+                line++
+                if (line <= s.restoredUpTo) continue
+                if (cancelled()) break
+                val o = org.json.JSONObject(text)
+                chunk += ContentValues().apply {
+                    put(Sms.ADDRESS, o.getString("a")); put(Sms.BODY, o.getString("b"))
+                    put(Sms.DATE, o.getLong("d")); put(Sms.DATE_SENT, o.getLong("ds"))
+                    put(Sms.TYPE, o.getInt("t")); put(Sms.READ, o.getInt("r")); put(Sms.SEEN, 1)
+                    if (o.getInt("s") >= 0) put(Sms.SUBSCRIPTION_ID, o.getInt("s"))
+                }
+                if (chunk.size == 200) flush()
+            }
+        }
+        flush()
+        if (s.restoredUpTo >= total) {
+            f.delete()
+            s.backupCount = 0
+            s.restoredUpTo = 0
+            Diag.log("restore complete: $inserted inserted")
+        } else Diag.log("restore paused at ${s.restoredUpTo} of $total")
+        cache = null
+        return inserted
+    }
+
+    fun discardBackup(ctx: Context, s: Settings) {
+        backupFile(ctx).delete()
+        s.backupCount = 0
+        s.restoredUpTo = 0
+        Diag.log("backup discarded")
     }
 
     // ---------------------------------------------------------------- search / OTP / export

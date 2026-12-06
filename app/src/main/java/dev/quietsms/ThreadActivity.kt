@@ -138,7 +138,9 @@ class ThreadActivity : BaseActivity() {
         if (address.isEmpty() && threadIds.isEmpty()) return
         SmsRepo.chat.execute {
             if (threadIds.isEmpty() && address.isNotEmpty()) threadIds = SmsRepo.threadIdsFor(this, address)
-            val msgs = try { SmsRepo.messages(this, threadIds) } catch (e: Exception) { emptyList() }
+            val msgs = try {
+                Diag.timed("chat load (${threadIds.size} thread(s))") { SmsRepo.messages(this, threadIds) }
+            } catch (e: Exception) { Diag.error("chat load", e); emptyList() }
             // Self-limiting: once marked read, the next reload finds nothing unread and writes nothing.
             if (msgs.any { !it.read && it.type == Sms.MESSAGE_TYPE_INBOX }) SmsRepo.markRead(this, threadIds)
             runOnUiThread {
