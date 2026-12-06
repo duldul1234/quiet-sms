@@ -221,7 +221,8 @@ class MainActivity : BaseActivity() {
                 val estSecs = if (settings.msPerRow > 0) n.toLong() * settings.msPerRow / 1000 else -1L
                 val slow = estSecs > 3 * 3600
                 val estimate = if (estSecs < 0) "" else "\n\nEstimated time on this phone: ${eta(estSecs)}." +
-                    (if (slow) " For this many, Fresh start is much faster." else "")
+                    (if (slow) " It can run on the charger with the app open, and you can Stop and continue later. " +
+                        "Fresh start is faster if your phone allows clearing \"Phone and Messaging Storage\"." else "")
                 val b = AlertDialog.Builder(this)
                     .setTitle(title)
                     .setMessage("Delete $n messages? $detail$estimate")
@@ -275,8 +276,9 @@ class MainActivity : BaseActivity() {
                         // A very slow store: point to the fast route instead of letting this run for days.
                         if (secs > 20 && left > 3 * 3600) {
                             warn.visibility = View.VISIBLE
-                            warn.text = "Your phone's message database is deleting slowly. For a backlog this big, " +
-                                "⋮ → Fresh start is much faster. You can Stop now; nothing is lost."
+                            warn.text = "Your phone's message database is deleting slowly. You can leave this running " +
+                                "with the app open on the charger (the screen stays on), or Stop any time and continue later; " +
+                                "nothing is lost. If your phone lets you clear \"Phone and Messaging Storage\", ⋮ → Fresh start is faster."
                         }
                     }
                 }, cancelled = { cancel.get() })

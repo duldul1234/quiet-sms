@@ -327,23 +327,47 @@ object SmsRepo {
     // On phones where the store is very slow per row, this keeps Stop responsive and the database
     // never locked for long; on fast phones it quickly grows to the caps.
     private const val START_BATCH = 20
-    private const val RANGE_CAP = 2000
+    private const val RANGE_CAP = 5000
     private const val ID_CAP = 500
 
-    /** Matching ids, ascending. One small column, so even a million rows is only a few MB. */
-    private fun scanIds(ctx: Context, where: String?, args: Array<String>?): LongArray {
-        var out = LongArray(4096)
-        var n = 0
-        ctx.contentResolver.query(URI, arrayOf(Sms._ID), where, args, "${Sms._ID} ASC")?.use { c ->
-            while (c.moveToNext()) {
-                if (n == out.size) out = out.copyOf(n * 2)
-                out[n++] = c.getLong(0)
-            }
-        }
-        return out.copyOf(n)
+    // Order matters. After a delete, Android re-counts and re-snippets EVERY conversation the deleted rows
+    // belonged to. Ids are in arrival order, so with many senders interleaved, even 20 consecutive ids touch
+    // ~10 conversations (some with 200k messages) — that bookkeeping was the ~270 ms per row measured.
+    // So every plan is split into one job per conversation, biggest first: each batch touches one conversation.
+
+    /** Growable primitive list (a million boxed Longs would waste tens of MB). */
+    private class LongList {
+        var a = LongArray(64); var n = 0
+        fun add(v: Long) { if (n == a.size) a = a.copyOf(n * 2); a[n++] = v }
+        fun toArray(): LongArray = a.copyOf(n)
     }
 
-    private fun idsJob(ids: List<Long>) = DeleteJob(null, null, ids.sorted().toLongArray())
+    /** Matching rows as one job per conversation (rule re-applied per batch), biggest conversation first. */
+    private fun scanByThread(ctx: Context, where: String?, args: Array<String>?): List<DeleteJob> {
+        val jobs = ArrayList<DeleteJob>()
+        var tid = Long.MIN_VALUE
+        var cur = LongList()
+        fun emit() {
+            if (cur.n == 0) return
+            val w = if (where == null) "${Sms.THREAD_ID} = $tid" else "($where) AND ${Sms.THREAD_ID} = $tid"
+            jobs += DeleteJob(w, args, cur.toArray())
+            cur = LongList()
+        }
+        ctx.contentResolver.query(URI, arrayOf(Sms._ID, Sms.THREAD_ID), where, args, "${Sms.THREAD_ID} ASC, ${Sms._ID} ASC")?.use { c ->
+            while (c.moveToNext()) {
+                val t = c.getLong(1)
+                if (t != tid) { emit(); tid = t }
+                cur.add(c.getLong(0))
+            }
+        }
+        emit()
+        jobs.sortByDescending { it.ids.size }
+        return jobs
+    }
+
+    /** Explicit (thread id → message ids) as one job per conversation, biggest first. */
+    private fun idJobs(byThread: Map<Long, LongList>): List<DeleteJob> =
+        byThread.values.map { DeleteJob(null, null, it.toArray().also { a -> a.sort() }) }.sortedByDescending { it.ids.size }
 
     /**
      * Runs [plan] batch by batch. Range batches re-apply the rule, so a row outside the rule is never
@@ -386,8 +410,8 @@ object SmsRepo {
                     processed += end - i
                     batches++
                     // Log the first few batches and then every 25th, so the log shows the real per-row cost.
-                    if (batches <= 5 || batches % 25 == 0) {
-                        Diag.log("delete batch #$batches: ${end - i} rows (${n} removed) in $ms ms; ${ms / maxOf(1, end - i)} ms/row")
+                    if (batches <= 8 || batches % 25 == 0) {
+                        Diag.log("delete batch #$batches (conversation of ${ids.size}): ${end - i} rows (${n} removed) in $ms ms; ${ms / maxOf(1, end - i)} ms/row")
                     }
                     batch = when {
                         ms < 1000 -> minOf(batch * 2, cap)
@@ -414,20 +438,20 @@ object SmsRepo {
     fun planThreads(ctx: Context, threadIds: LongArray): DeletePlan {
         if (threadIds.isEmpty()) return DeletePlan(emptyList())
         val w = inThreads(threadIds)
-        return DeletePlan(listOf(DeleteJob(w, null, scanIds(ctx, w, null)))) { c -> deleteMmsInThreads(c, threadIds) }
+        return DeletePlan(scanByThread(ctx, w, null)) { c -> deleteMmsInThreads(c, threadIds) }
     }
 
     /** Every message from currently silenced senders, except kept senders and locked messages. */
     fun planSilenced(ctx: Context, s: Settings): DeletePlan {
         val kept = s.keptKeys
-        val ids = ArrayList<Long>()
-        ctx.contentResolver.query(URI, arrayOf(Sms._ID, Sms.ADDRESS), "${Sms.LOCKED} = 0", null, null)?.use { c ->
+        val byThread = HashMap<Long, LongList>()
+        ctx.contentResolver.query(URI, arrayOf(Sms._ID, Sms.ADDRESS, Sms.THREAD_ID), "${Sms.LOCKED} = 0", null, null)?.use { c ->
             while (c.moveToNext()) {
                 val a = c.getString(1)
-                if (s.isSilenced(a) && Sender.key(a) !in kept) ids.add(c.getLong(0))
+                if (s.isSilenced(a) && Sender.key(a) !in kept) byThread.getOrPut(c.getLong(2)) { LongList() }.add(c.getLong(0))
             }
         }
-        return DeletePlan(listOf(idsJob(ids)))
+        return DeletePlan(idJobs(byThread))
     }
 
     /** Received messages from blocked senders, plus suspected spam. Kept senders and locked messages are skipped. */
@@ -435,19 +459,21 @@ object SmsRepo {
         val kept = s.keptKeys
         val blocked = s.blockedKeys
         val words = s.spamWords
-        val ids = ArrayList<Long>()
+        val byThread = HashMap<Long, LongList>()
         ctx.contentResolver.query(
-            URI, arrayOf(Sms._ID, Sms.ADDRESS, Sms.BODY),
+            URI, arrayOf(Sms._ID, Sms.ADDRESS, Sms.BODY, Sms.THREAD_ID),
             "${Sms.LOCKED} = 0 AND ${Sms.TYPE} = ${Sms.MESSAGE_TYPE_INBOX}", null, null
         )?.use { c ->
             while (c.moveToNext()) {
                 val a = c.getString(1)
                 val key = Sender.key(a)
                 if (key in kept) continue
-                if (key in blocked || Spam.suspected(a, c.getString(2), words, Contacts.isKnown(ctx, a))) ids.add(c.getLong(0))
+                if (key in blocked || Spam.suspected(a, c.getString(2), words, Contacts.isKnown(ctx, a))) {
+                    byThread.getOrPut(c.getLong(3)) { LongList() }.add(c.getLong(0))
+                }
             }
         }
-        return DeletePlan(listOf(idsJob(ids)))
+        return DeletePlan(idJobs(byThread))
     }
 
     // ---------------------------------------------------------------- bulk delete presets
@@ -485,7 +511,7 @@ object SmsRepo {
 
     fun planBulk(ctx: Context, s: Settings, kind: Bulk): DeletePlan {
         val (w, a) = bulkWhere(ctx, s, kind)
-        return DeletePlan(listOf(DeleteJob(w, a, scanIds(ctx, w, a))))
+        return DeletePlan(scanByThread(ctx, w, a))
     }
 
     // ---------------------------------------------------------------- retention
@@ -500,23 +526,21 @@ object SmsRepo {
             val otpCut = now - s.otpHours * HOUR
             val lower = bizCut ?: 0L
             if (otpCut > lower) {
-                val otpIds = ArrayList<Long>()
+                val otp = HashMap<Long, LongList>()
                 ctx.contentResolver.query(
-                    URI, arrayOf(Sms._ID, Sms.BODY),
+                    URI, arrayOf(Sms._ID, Sms.BODY, Sms.THREAD_ID),
                     "$BIZ AND ${Sms.DATE} < ? AND ${Sms.DATE} >= ? AND $base", arrayOf(otpCut.toString(), lower.toString()), null
-                )?.use { c -> while (c.moveToNext()) if (Otp.find(c.getString(1)) != null) otpIds.add(c.getLong(0)) }
-                jobs += idsJob(otpIds)
+                )?.use { c ->
+                    while (c.moveToNext()) if (Otp.find(c.getString(1)) != null) otp.getOrPut(c.getLong(2)) { LongList() }.add(c.getLong(0))
+                }
+                jobs += idJobs(otp)
             }
         }
         if (bizCut != null) {
-            val w = "$BIZ AND ${Sms.DATE} < ? AND $base"
-            val a = arrayOf(bizCut.toString())
-            jobs += DeleteJob(w, a, scanIds(ctx, w, a))
+            jobs += scanByThread(ctx, "$BIZ AND ${Sms.DATE} < ? AND $base", arrayOf(bizCut.toString()))
         }
         if (s.personalDays > 0) {
-            val w = "NOT $BIZ AND ${Sms.DATE} < ? AND $base"
-            val a = arrayOf((now - s.personalDays * DAY).toString())
-            jobs += DeleteJob(w, a, scanIds(ctx, w, a))
+            jobs += scanByThread(ctx, "NOT $BIZ AND ${Sms.DATE} < ? AND $base", arrayOf((now - s.personalDays * DAY).toString()))
         }
         return DeletePlan(jobs)
     }
