@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand">#1E4A40</color>
+    <color name="brand_dark">#163A32</color>
+    <color name="accent_text">#5FBFA5</color>
+    <color name="bubble_in">#2A2D2C</color>
+    <color name="bubble_out">#1E4A40</color>
+    <color name="chip_on">#1E4A40</color>
+    <color name="chip_stroke">#44FFFFFF</color>
+</resources>

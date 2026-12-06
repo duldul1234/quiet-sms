@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Material You: follow the wallpaper palette on Android 12+. -->
+<resources>
+    <color name="brand">@android:color/system_accent1_600</color>
+    <color name="brand_dark">@android:color/system_accent1_700</color>
+    <color name="accent_text">@android:color/system_accent1_600</color>
+    <color name="bubble_in">@android:color/system_neutral2_100</color>
+    <color name="bubble_out">@android:color/system_accent1_100</color>
+    <color name="chip_on">@android:color/system_accent1_100</color>
+</resources>

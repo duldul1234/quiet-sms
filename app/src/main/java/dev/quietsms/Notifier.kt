@@ -1,0 +1,133 @@
+package dev.quietsms
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
+import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
+import android.widget.Toast
+
+object Notifier {
+    private const val CH_OTP = "otp"
+    private const val CH_MSG = "messages"
+
+    fun id(address: String?) = Sender.key(address).hashCode()
+
+    fun ensureChannels(ctx: Context) {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CH_OTP, "OTP codes", NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CH_MSG, "Unmuted senders", NotificationManager.IMPORTANCE_HIGH))
+    }
+
+    /** Call off the main thread (contact lookup). */
+    fun show(ctx: Context, address: String, body: String, otp: String?, msgUri: Uri?) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
+        ensureChannels(ctx)
+        val settings = Settings(ctx)
+        val id = id(address)
+        val name = Contacts.label(ctx, address)
+        val channel = if (otp != null) CH_OTP else CH_MSG
+        val open = PendingIntent.getActivity(
+            ctx, id,
+            Intent(ctx, ThreadActivity::class.java).putExtra("address", address).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val b = Notification.Builder(ctx, channel)
+            .setSmallIcon(R.drawable.ic_stat_msg)
+            .setContentTitle(if (otp != null) "$otp  ·  $name" else name)
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setShowWhen(true)
+        if (otp != null) {
+            b.addAction(action(ctx, id, "Copy $otp", NotificationActionReceiver.COPY, address, otp, null))
+            if (msgUri != null) b.addAction(action(ctx, id, "Copy & delete", NotificationActionReceiver.COPY_DELETE, address, otp, msgUri))
+            b.setTimeoutAfter(15 * 60_000L) // OTPs are useless after a few minutes
+        } else {
+            b.addAction(action(ctx, id, "Mark read", NotificationActionReceiver.MARK_READ, address, null, null))
+            b.addAction(action(ctx, id, "Mute sender", NotificationActionReceiver.MUTE, address, null, null))
+        }
+        if (settings.hideOnLockScreen) {
+            b.setVisibility(Notification.VISIBILITY_PRIVATE)
+            b.setPublicVersion(
+                Notification.Builder(ctx, channel)
+                    .setSmallIcon(R.drawable.ic_stat_msg)
+                    .setContentTitle(if (otp != null) "OTP received" else "New message")
+                    .build()
+            )
+        }
+        ctx.getSystemService(NotificationManager::class.java).notify(id, b.build())
+    }
+
+    private fun action(ctx: Context, nid: Int, label: String, act: String, address: String, code: String?, uri: Uri?): Notification.Action {
+        val i = Intent(ctx, NotificationActionReceiver::class.java)
+            .setAction(act)
+            .putExtra("address", address)
+            .putExtra("nid", nid)
+        if (code != null) i.putExtra("code", code)
+        if (uri != null) i.putExtra("uri", uri.toString())
+        val pi = PendingIntent.getBroadcast(ctx, nid, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        return Notification.Action.Builder(null as Icon?, label, pi).build()
+    }
+
+    fun cancel(ctx: Context, address: String?) =
+        ctx.getSystemService(NotificationManager::class.java).cancel(id(address))
+}
+
+object Clip {
+    fun copy(ctx: Context, text: String, sensitive: Boolean) {
+        val clip = ClipData.newPlainText("sms", text)
+        if (sensitive) clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+        ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+        if (Build.VERSION.SDK_INT < 33) Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** Handles the buttons on message notifications. */
+class NotificationActionReceiver : BroadcastReceiver() {
+    companion object {
+        const val COPY = "dev.quietsms.action.COPY"
+        const val COPY_DELETE = "dev.quietsms.action.COPY_DELETE"
+        const val MARK_READ = "dev.quietsms.action.MARK_READ"
+        const val MUTE = "dev.quietsms.action.MUTE"
+    }
+
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val address = intent.getStringExtra("address").orEmpty()
+        ctx.getSystemService(NotificationManager::class.java).cancel(intent.getIntExtra("nid", 0))
+        when (intent.action) {
+            COPY -> intent.getStringExtra("code")?.let { Clip.copy(ctx, it, sensitive = true) }
+            COPY_DELETE -> {
+                intent.getStringExtra("code")?.let { Clip.copy(ctx, it, sensitive = true) }
+                val uri = intent.getStringExtra("uri")?.let(Uri::parse) ?: return
+                background { if (SmsRepo.isDefault(ctx)) ctx.contentResolver.delete(uri, null, null) }
+            }
+            MARK_READ -> background { SmsRepo.markRead(ctx, SmsRepo.threadIdsFor(ctx, address)) }
+            MUTE -> {
+                Settings(ctx).setSilenced(address, true)
+                Toast.makeText(ctx, "Muted ${Sender.display(address)}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun background(block: () -> Unit) {
+        val pending = goAsync()
+        SmsRepo.io.execute {
+            try { block() } finally { pending.finish() }
+        }
+    }
+}

@@ -1,0 +1,171 @@
+package dev.quietsms
+
+import android.content.Context
+import android.content.SharedPreferences
+import kotlin.properties.ReadWriteProperty
+import kotlin.reflect.KProperty
+
+/** Classifies sender addresses. Pure Kotlin: covered by unit tests. */
+object Sender {
+    // Indian DLT headers: "AX-HDFCBK", "VM-HDFCBK", "JD-HDFCBK-S" (operator prefix + header + optional category suffix).
+    private val dlt = Regex("^[A-Z]{2}-([A-Z0-9]{2,12})(?:-([A-Z]))?$", RegexOption.IGNORE_CASE)
+
+    /** Alphanumeric IDs and short codes are businesses; full phone numbers are people. */
+    fun isBusiness(address: String?): Boolean {
+        if (address.isNullOrBlank()) return false
+        if (address.any { it.isLetter() }) return true
+        return address.count { it.isDigit() } <= 6
+    }
+
+    /** Stable key so all operator-prefix variants of one header are treated as one sender. */
+    fun key(address: String?): String {
+        val a = address?.trim().orEmpty()
+        dlt.matchEntire(a)?.let { return it.groupValues[1].uppercase() }
+        if (a.any { it.isLetter() }) return a.uppercase()
+        val digits = a.filter { it.isDigit() }
+        return if (digits.length > 10) digits.takeLast(10) else digits
+    }
+
+    /**
+     * Category suffix of a DLT header (e.g. 'P' in "JD-BRAND-P"), or null if absent.
+     * Reported TRAI convention: P promotional, S service, T transactional, G government — verify before relying on it.
+     */
+    fun category(address: String?): Char? =
+        dlt.matchEntire(address?.trim().orEmpty())?.groupValues?.get(2)?.firstOrNull()?.uppercaseChar()
+
+    fun display(address: String?): String {
+        val a = address?.trim().orEmpty()
+        return if (isBusiness(a)) key(a) else a
+    }
+}
+
+/** Detects one-time codes. Picks the number closest to an OTP keyword, skipping amounts, accounts and dates. */
+object Otp {
+    private val keyword = Regex(
+        "\\b(otp|one[ -]?time|verification|verify|passcode|password|pin|code)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    // "123456", "1234", or split "123 456" / "123-456".
+    private val candidate = Regex("(?<![\\d.,/:])(\\d{3}[ -]\\d{3}|\\d{4,8})(?!\\d|[.,/:-]\\d)")
+    private const val MAX_DISTANCE = 60
+
+    fun find(body: String?): String? {
+        if (body.isNullOrEmpty()) return null
+        val keys = keyword.findAll(body).map { it.range }.toList()
+        if (keys.isEmpty()) return null
+        var best: String? = null
+        var bestDistance = Int.MAX_VALUE
+        for (m in candidate.findAll(body)) {
+            val s = m.range.first
+            val prev = if (s > 0) body[s - 1] else ' '
+            if (prev == 'x' || prev == 'X' || prev == '*') continue              // masked account "XX1234"
+            if (prev == '-' && s > 1 && body[s - 2].isDigit()) continue          // dates "06-12-2026"
+            val before = body.substring(maxOf(0, s - 6), s).lowercase()
+            if ("rs" in before || "inr" in before || '₹' in before || "a/c" in before) continue
+            val distance = keys.minOf { k ->
+                when {
+                    s > k.last -> s - k.last
+                    k.first > m.range.last -> k.first - m.range.last
+                    else -> 0
+                }
+            }
+            if (distance < bestDistance) {
+                bestDistance = distance
+                best = m.value.filter { it.isDigit() }
+            }
+        }
+        return if (bestDistance <= MAX_DISTANCE) best else null
+    }
+}
+
+/** User settings, per-sender overrides, keyword rules and cleanup stats. */
+class Settings(ctx: Context) {
+    private val p: SharedPreferences = ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    private fun bool(k: String, d: Boolean) = object : ReadWriteProperty<Any?, Boolean> {
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = p.getBoolean(k, d)
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: Boolean) { p.edit().putBoolean(k, value).apply() }
+    }
+
+    private fun int(k: String, d: Int) = object : ReadWriteProperty<Any?, Int> {
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = p.getInt(k, d)
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: Int) { p.edit().putInt(k, value).apply() }
+    }
+
+    private fun str(k: String, d: String) = object : ReadWriteProperty<Any?, String> {
+        override fun getValue(thisRef: Any?, property: KProperty<*>) = p.getString(k, d) ?: d
+        override fun setValue(thisRef: Any?, property: KProperty<*>, value: String) { p.edit().putString(k, value).apply() }
+    }
+
+    // Notifications
+    var silenceBusiness by bool("silence_business", true)
+    var silencePersonal by bool("silence_personal", false)
+    var notifyOtp by bool("notify_otp", true)
+    var autoCopyOtp by bool("auto_copy_otp", true)
+    var hideOnLockScreen by bool("hide_on_lock", true)
+
+    // Rules (comma-separated, case-insensitive)
+    var notifyWords by str("notify_words", "")
+    var discardWords by str("discard_words", "")
+    var discardPromo by bool("discard_promo", false)
+
+    // Privacy
+    var appLock by bool("app_lock", false)
+    var secureScreen by bool("secure_screen", true)
+    var contactNames by bool("contact_names", false)
+
+    // Retention (0 = never; otpHours 0 = same as business)
+    var businessDays by int("business_days", 7)
+    var otpHours by int("otp_hours", 24)
+    var personalDays by int("personal_days", 0)
+
+    // UI state
+    var filter by int("filter", 0)          // 0 all, 1 personal, 2 OTP, 3 business
+    var sendSubId by int("send_sub_id", -1) // -1 = system default SIM
+    var initialCleanupDone by bool("initial_cleanup_done", false)
+
+    fun isSilenced(address: String?): Boolean =
+        when (p.getString("mode_" + Sender.key(address), null)) {
+            "mute" -> true
+            "notify" -> false
+            else -> if (Sender.isBusiness(address)) silenceBusiness else silencePersonal
+        }
+
+    fun setSilenced(address: String?, silenced: Boolean) {
+        p.edit().putString("mode_" + Sender.key(address), if (silenced) "mute" else "notify").apply()
+    }
+
+    /** Kept senders are never auto-deleted or bulk-deleted. */
+    val keptKeys: Set<String> get() = p.getStringSet("kept", emptySet()) ?: emptySet()
+
+    fun isKept(address: String?) = Sender.key(address) in keptKeys
+
+    fun setKept(address: String?, kept: Boolean) {
+        val s = keptKeys.toMutableSet()
+        val k = Sender.key(address)
+        if (kept) s.add(k) else s.remove(k)
+        p.edit().putStringSet("kept", s).apply()
+    }
+
+    // Stats
+    val lastCleanupAt get() = p.getLong("last_cleanup_at", 0L)
+    val lastCleanupCount get() = p.getInt("last_cleanup_count", 0)
+    val totalDeleted get() = p.getLong("total_deleted", 0L)
+    val totalDiscarded get() = p.getLong("total_discarded", 0L)
+
+    fun recordCleanup(n: Int) {
+        p.edit().putLong("last_cleanup_at", System.currentTimeMillis()).putInt("last_cleanup_count", n)
+            .putLong("total_deleted", totalDeleted + n).apply()
+    }
+
+    fun recordDeleted(n: Int) = p.edit().putLong("total_deleted", totalDeleted + n).apply()
+    fun recordDiscarded() = p.edit().putLong("total_discarded", totalDiscarded + 1).apply()
+
+    companion object {
+        fun words(csv: String): List<String> = csv.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        fun containsAny(body: String, csv: String): Boolean {
+            val lower = body.lowercase()
+            return words(csv).any { it in lower }
+        }
+    }
+}

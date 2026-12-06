@@ -1,0 +1,220 @@
+package dev.quietsms
+
+import android.Manifest
+import android.app.AlertDialog
+import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Telephony
+import android.provider.Telephony.Sms
+import android.telephony.SubscriptionInfo
+import android.view.ContextMenu
+import android.view.Gravity
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
+import android.view.ViewGroup
+import android.widget.AdapterView
+import android.widget.BaseAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
+import android.widget.Toast
+
+class ThreadActivity : BaseActivity() {
+    private lateinit var list: ListView
+    private lateinit var input: EditText
+    private lateinit var simButton: Button
+    @Volatile private var threadIds = LongArray(0)
+    private var address = ""
+    private var subs: List<SubscriptionInfo> = emptyList()
+    private val adapter = MsgAdapter()
+    private val handler = Handler(Looper.getMainLooper())
+    private val reload = Runnable { load() }
+    private val observer = object : ContentObserver(handler) {
+        override fun onChange(selfChange: Boolean) {
+            handler.removeCallbacks(reload); handler.postDelayed(reload, 300)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_thread)
+        list = findViewById(R.id.list)
+        input = findViewById(R.id.input)
+        simButton = findViewById(R.id.sim)
+
+        address = intent.getStringExtra("address").orEmpty()
+        threadIds = intent.getLongArrayExtra("thread_ids") ?: LongArray(0)
+        // Launched via sms:/smsto: link from another app
+        intent.data?.let { data ->
+            if (address.isEmpty()) address = data.schemeSpecificPart.orEmpty().substringBefore('?').split(',', ';').first().trim()
+        }
+        intent.getStringExtra("sms_body")?.let { input.setText(it) }
+
+        // Alphanumeric senders can't receive replies, so hide the composer for them.
+        val business = Sender.isBusiness(address)
+        findViewById<View>(R.id.composer).visibility = if (business) View.GONE else View.VISIBLE
+        setupChrome(if (business) R.id.list else R.id.composer)
+        actionBar?.setDisplayHomeAsUpEnabled(true)
+        title = Sender.display(address)
+        SmsRepo.io.execute {
+            val name = Contacts.label(this, address)
+            runOnUiThread { title = name }
+        }
+
+        list.adapter = adapter
+        registerForContextMenu(list)
+
+        subs = Sims.active(this)
+        simButton.visibility = if (subs.size > 1 && !business) View.VISIBLE else View.GONE
+        updateSimButton()
+        simButton.setOnClickListener { cycleSim() }
+
+        findViewById<Button>(R.id.send).setOnClickListener {
+            val text = input.text.toString().trim()
+            if (text.isEmpty() || address.isEmpty()) return@setOnClickListener
+            if (!SmsRepo.isDefault(this)) { toast("Set Quiet SMS as the default SMS app first"); return@setOnClickListener }
+            input.setText("")
+            val subId = settings.sendSubId
+            SmsRepo.io.execute {
+                SmsRepo.send(this, address, text, subId)
+                if (threadIds.isEmpty()) threadIds = SmsRepo.threadIdsFor(this, address)
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        Notifier.cancel(this, address)
+        contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
+        load()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        contentResolver.unregisterContentObserver(observer)
+        handler.removeCallbacks(reload)
+    }
+
+    private fun load() {
+        if (checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) return
+        SmsRepo.io.execute {
+            if (threadIds.isEmpty() && address.isNotEmpty()) threadIds = SmsRepo.threadIdsFor(this, address)
+            val msgs = SmsRepo.messages(this, threadIds)
+            // Self-limiting: once marked read, the next reload finds nothing unread and writes nothing.
+            if (msgs.any { !it.read && it.type == Sms.MESSAGE_TYPE_INBOX }) SmsRepo.markRead(this, threadIds)
+            runOnUiThread {
+                adapter.set(msgs)
+                actionBar?.subtitle = if (msgs.size >= SmsRepo.THREAD_LIMIT) "Latest ${SmsRepo.THREAD_LIMIT} messages" else null
+                if (msgs.isNotEmpty()) list.setSelection(msgs.size - 1)
+            }
+        }
+    }
+
+    private fun updateSimButton() {
+        simButton.text = Sims.label(subs, settings.sendSubId) ?: "Default SIM"
+    }
+
+    private fun cycleSim() {
+        val ids = listOf(-1) + subs.map { it.subscriptionId }
+        settings.sendSubId = ids[(ids.indexOf(settings.sendSubId) + 1) % ids.size]
+        updateSimButton()
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    // ---- long-press on a message ----
+
+    override fun onCreateContextMenu(menu: ContextMenu, v: View, info: ContextMenu.ContextMenuInfo?) {
+        val m = adapter.getItem((info as AdapterView.AdapterContextMenuInfo).position)
+        menu.add(0, 1, 0, "Copy text")
+        Otp.find(m.body)?.let { menu.add(0, 2, 0, "Copy code $it") }
+        menu.add(0, 3, 0, "Delete message")
+    }
+
+    override fun onContextItemSelected(item: MenuItem): Boolean {
+        val m = adapter.getItem((item.menuInfo as AdapterView.AdapterContextMenuInfo).position)
+        when (item.itemId) {
+            1 -> Clip.copy(this, m.body, sensitive = false)
+            2 -> Otp.find(m.body)?.let { Clip.copy(this, it, sensitive = true) }
+            3 -> if (SmsRepo.isDefault(this)) SmsRepo.io.execute { SmsRepo.deleteMessage(this, m.id) }
+                 else toast("Set Quiet SMS as the default SMS app first")
+        }
+        return true
+    }
+
+    // ---- top menu ----
+
+    private fun muteTitle() = if (settings.isSilenced(address)) "Unmute (notify me)" else "Mute (no notifications)"
+    private fun keepTitle() = if (settings.isKept(address)) "Stop keeping" else "Keep forever (never auto-delete)"
+
+    override fun onCreateOptionsMenu(menu: Menu): Boolean {
+        menu.add(0, 10, 0, muteTitle())
+        menu.add(0, 12, 0, keepTitle())
+        menu.add(0, 11, 0, "Delete conversation")
+        return true
+    }
+
+    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
+        menu.findItem(10)?.title = muteTitle()
+        menu.findItem(12)?.title = keepTitle()
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        when (item.itemId) {
+            android.R.id.home -> finish()
+            10 -> {
+                val nowSilenced = !settings.isSilenced(address)
+                settings.setSilenced(address, nowSilenced)
+                toast(if (nowSilenced) "Muted" else "Notifications on")
+            }
+            12 -> {
+                val nowKept = !settings.isKept(address)
+                settings.setKept(address, nowKept)
+                toast(if (nowKept) "Kept: never auto-deleted" else "No longer kept")
+            }
+            11 -> AlertDialog.Builder(this)
+                .setMessage("Delete this whole conversation? This cannot be undone.")
+                .setPositiveButton("Delete") { _, _ ->
+                    if (!SmsRepo.isDefault(this)) { toast("Set Quiet SMS as the default SMS app first"); return@setPositiveButton }
+                    val ids = threadIds
+                    SmsRepo.io.execute { settings.recordDeleted(SmsRepo.deleteThreads(this, ids)) }
+                    finish()
+                }
+                .setNegativeButton("Cancel", null).show()
+            else -> return super.onOptionsItemSelected(item)
+        }
+        return true
+    }
+
+    inner class MsgAdapter : BaseAdapter() {
+        private var items: List<Msg> = emptyList()
+        fun set(v: List<Msg>) { items = v; notifyDataSetChanged() }
+        override fun getCount() = items.size
+        override fun getItem(position: Int) = items[position]
+        override fun getItemId(position: Int) = items[position].id
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val v = (convertView ?: layoutInflater.inflate(R.layout.item_message, parent, false)) as LinearLayout
+            val m = items[position]
+            val incoming = m.type == Sms.MESSAGE_TYPE_INBOX
+            v.gravity = if (incoming) Gravity.START else Gravity.END
+            val body = v.findViewById<TextView>(R.id.body)
+            body.text = m.body
+            body.setBackgroundResource(if (incoming) R.drawable.bubble_in else R.drawable.bubble_out)
+            val sim = if (subs.size > 1) Sims.label(subs, m.subId)?.let { "  ·  $it" } ?: "" else ""
+            val status = when (m.type) {
+                Sms.MESSAGE_TYPE_FAILED -> "  ·  Failed"
+                Sms.MESSAGE_TYPE_OUTBOX, Sms.MESSAGE_TYPE_QUEUED -> "  ·  Sending…"
+                else -> ""
+            }
+            v.findViewById<TextView>(R.id.meta).text = Fmt.date(this@ThreadActivity, m.date) + sim + status
+            return v
+        }
+    }
+}

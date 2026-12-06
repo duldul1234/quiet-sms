@@ -1,0 +1,166 @@
+package dev.quietsms
+
+import android.Manifest
+import android.app.Activity
+import android.app.Service
+import android.app.job.JobInfo
+import android.app.job.JobParameters
+import android.app.job.JobScheduler
+import android.app.job.JobService
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Telephony
+import android.provider.Telephony.Sms
+import android.service.quicksettings.Tile
+import android.service.quicksettings.TileService
+import android.telephony.SubscriptionManager
+import android.telephony.TelephonyManager
+import android.widget.Toast
+import java.util.concurrent.TimeUnit
+
+/** Incoming SMS. Runs only when a message arrives; nothing stays in memory afterwards. */
+class SmsDeliverReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        if (intent.action != Telephony.Sms.Intents.SMS_DELIVER_ACTION) return
+        val parts = Telephony.Sms.Intents.getMessagesFromIntent(intent)
+        if (parts.isNullOrEmpty()) return
+        val first = parts[0]
+        val address = first.displayOriginatingAddress ?: first.originatingAddress ?: return
+        val body = parts.joinToString("") { it.displayMessageBody.orEmpty() }
+        val subId = intent.getIntExtra(SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX, intent.getIntExtra("subscription", -1))
+
+        val settings = Settings(ctx)
+        val code = Otp.find(body)
+
+        // Discard rules: the message is never stored. They never apply to OTPs.
+        if (code == null && (
+                (settings.discardPromo && Sender.category(address) == 'P') ||
+                    Settings.containsAny(body, settings.discardWords))
+        ) {
+            settings.recordDiscarded()
+            return
+        }
+
+        val forceNotify = Settings.containsAny(body, settings.notifyWords)
+        val silenced = settings.isSilenced(address) && !forceNotify
+        // Clipboard on the main thread, before going async.
+        if (code != null && settings.autoCopyOtp) Clip.copy(ctx, code, sensitive = true)
+        val otp = if (settings.notifyOtp) code else null
+        val notify = !silenced || otp != null
+
+        val pending = goAsync()
+        SmsRepo.io.execute {
+            try {
+                // Silenced messages are stored as already-read: no unread badge, no notification.
+                val uri = SmsRepo.insertIncoming(ctx, address, body, first.timestampMillis, subId, first.serviceCenterAddress, read = !notify)
+                if (notify) Notifier.show(ctx, address, body, otp, uri)
+                CleanupJob.schedule(ctx)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+}
+
+/** MMS is intentionally not downloaded (transactional use only). Required to exist for the SMS role. */
+class MmsReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) = Unit
+}
+
+/** Marks an outgoing message as sent or failed. */
+class SmsSentReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val uri = intent.data ?: return
+        val type = if (resultCode == Activity.RESULT_OK) Sms.MESSAGE_TYPE_SENT else Sms.MESSAGE_TYPE_FAILED
+        val pending = goAsync()
+        SmsRepo.io.execute {
+            try {
+                ctx.contentResolver.update(uri, ContentValues().apply { put(Sms.TYPE, type) }, null, null)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+}
+
+/** "Reply with message" from the incoming-call screen. Required for the SMS role. */
+class HeadlessSmsSendService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == TelephonyManager.ACTION_RESPOND_VIA_MESSAGE) {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+            val address = intent.data?.schemeSpecificPart?.substringBefore('?')?.split(',', ';')?.firstOrNull()
+            if (!text.isNullOrBlank() && !address.isNullOrBlank()) {
+                val subId = Settings(this).sendSubId
+                SmsRepo.io.execute { SmsRepo.send(this, address, text, subId) }
+            }
+        }
+        stopSelf(startId)
+        return START_NOT_STICKY
+    }
+}
+
+/** Daily cleanup, only while the phone is idle and charging, so it costs effectively no battery. */
+class CleanupJob : JobService() {
+    override fun onStartJob(params: JobParameters): Boolean {
+        SmsRepo.io.execute {
+            try { SmsRepo.cleanup(this, Settings(this)) } finally { jobFinished(params, false) }
+        }
+        return true
+    }
+
+    override fun onStopJob(params: JobParameters) = true
+
+    companion object {
+        private const val ID = 1
+
+        fun schedule(ctx: Context) {
+            val js = ctx.getSystemService(JobScheduler::class.java)
+            if (js.getPendingJob(ID) != null) return
+            js.schedule(
+                JobInfo.Builder(ID, ComponentName(ctx, CleanupJob::class.java))
+                    .setPeriodic(TimeUnit.DAYS.toMillis(1))
+                    .setRequiresCharging(true)
+                    .setRequiresDeviceIdle(true)
+                    .setPersisted(true)
+                    .build()
+            )
+        }
+    }
+}
+
+/** Quick Settings tile: copies the most recent OTP (last 15 min). Requires the device to be unlocked. */
+class OtpTileService : TileService() {
+    override fun onStartListening() {
+        val t = qsTile ?: return
+        t.state = Tile.STATE_INACTIVE
+        t.label = "Latest OTP"
+        t.updateTile()
+    }
+
+    override fun onClick() {
+        if (isLocked) unlockAndRun { copyLatest() } else copyLatest()
+    }
+
+    private fun copyLatest() {
+        SmsRepo.io.execute {
+            val hit = if (checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED)
+                SmsRepo.latestOtp(this, 15 * 60_000L) else null
+            Handler(Looper.getMainLooper()).post {
+                if (hit == null) {
+                    Toast.makeText(this, "No OTP in the last 15 minutes", Toast.LENGTH_SHORT).show()
+                } else {
+                    Clip.copy(this, hit.first, sensitive = true)
+                    Toast.makeText(this, "Copied OTP from ${Sender.display(hit.second)}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+}

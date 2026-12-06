@@ -1,0 +1,127 @@
+package dev.quietsms
+
+import android.Manifest
+import android.app.KeyguardManager
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.text.format.DateUtils
+import android.view.MenuItem
+import android.widget.Button
+import android.widget.EditText
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+import kotlin.reflect.KMutableProperty0
+
+class SettingsActivity : BaseActivity() {
+    private val numbers = mutableListOf<Pair<EditText, KMutableProperty0<Int>>>()
+    private val texts = mutableListOf<Pair<EditText, KMutableProperty0<String>>>()
+    private lateinit var contactNames: Switch
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_settings)
+        setupChrome(R.id.content)
+        actionBar?.setDisplayHomeAsUpEnabled(true)
+        title = "Settings"
+
+        bindSwitch(R.id.silence_business, settings::silenceBusiness)
+        bindSwitch(R.id.silence_personal, settings::silencePersonal)
+        bindSwitch(R.id.notify_otp, settings::notifyOtp)
+        bindSwitch(R.id.auto_copy_otp, settings::autoCopyOtp)
+        bindSwitch(R.id.hide_on_lock, settings::hideOnLockScreen)
+        bindSwitch(R.id.discard_promo, settings::discardPromo)
+        bindSwitch(R.id.secure_screen, settings::secureScreen)
+
+        bindText(R.id.notify_words, settings::notifyWords)
+        bindText(R.id.discard_words, settings::discardWords)
+        bindNumber(R.id.business_days, settings::businessDays)
+        bindNumber(R.id.otp_hours, settings::otpHours)
+        bindNumber(R.id.personal_days, settings::personalDays)
+
+        // App lock needs a device screen lock to verify against.
+        val appLock = findViewById<Switch>(R.id.app_lock)
+        appLock.isChecked = settings.appLock
+        appLock.setOnCheckedChangeListener { s, on ->
+            if (on && !getSystemService(KeyguardManager::class.java).isDeviceSecure) {
+                Toast.makeText(this, "Set a phone screen lock first", Toast.LENGTH_LONG).show()
+                s.isChecked = false
+                return@setOnCheckedChangeListener
+            }
+            settings.appLock = on
+            if (on) AppLock.unlocked = true
+        }
+
+        contactNames = findViewById(R.id.contact_names)
+        contactNames.isChecked = settings.contactNames && hasPermission(Manifest.permission.READ_CONTACTS)
+        contactNames.setOnCheckedChangeListener { _, on ->
+            settings.contactNames = on
+            Contacts.clear()
+            if (on && !hasPermission(Manifest.permission.READ_CONTACTS)) {
+                requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQ_CONTACTS)
+            }
+        }
+
+        val dualSim = findViewById<Button>(R.id.dual_sim)
+        if (hasPermission(Manifest.permission.READ_PHONE_STATE)) dualSim.text = "Dual-SIM support enabled"
+        dualSim.setOnClickListener {
+            if (!hasPermission(Manifest.permission.READ_PHONE_STATE)) {
+                requestPermissions(arrayOf(Manifest.permission.READ_PHONE_STATE), REQ_PHONE)
+            }
+        }
+
+        showStats()
+    }
+
+    private fun hasPermission(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+    private fun bindSwitch(id: Int, prop: KMutableProperty0<Boolean>) {
+        val s = findViewById<Switch>(id)
+        s.isChecked = prop.get()
+        s.setOnCheckedChangeListener { _, v -> prop.set(v) }
+    }
+
+    private fun bindNumber(id: Int, prop: KMutableProperty0<Int>) {
+        val e = findViewById<EditText>(id)
+        e.setText(prop.get().toString())
+        numbers += e to prop
+    }
+
+    private fun bindText(id: Int, prop: KMutableProperty0<String>) {
+        val e = findViewById<EditText>(id)
+        e.setText(prop.get())
+        texts += e to prop
+    }
+
+    private fun showStats() {
+        val last = if (settings.lastCleanupAt == 0L) "never"
+        else DateUtils.getRelativeTimeSpanString(settings.lastCleanupAt).toString() + " (${settings.lastCleanupCount} deleted)"
+        findViewById<TextView>(R.id.stats).text =
+            "Last cleanup: $last\nDeleted by Quiet SMS so far: ${settings.totalDeleted}\nDiscarded on arrival: ${settings.totalDiscarded}"
+    }
+
+    override fun onPause() {
+        super.onPause()
+        numbers.forEach { (e, p) -> p.set(e.text.toString().trim().toIntOrNull()?.coerceIn(0, 3650) ?: p.get()) }
+        texts.forEach { (e, p) -> p.set(e.text.toString().trim()) }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        when (requestCode) {
+            REQ_CONTACTS -> if (!granted) { contactNames.isChecked = false; settings.contactNames = false }
+            REQ_PHONE -> if (granted) findViewById<Button>(R.id.dual_sim).text = "Dual-SIM support enabled"
+        }
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        if (item.itemId == android.R.id.home) { finish(); return true }
+        return super.onOptionsItemSelected(item)
+    }
+
+    companion object {
+        private const val REQ_CONTACTS = 20
+        private const val REQ_PHONE = 21
+    }
+}

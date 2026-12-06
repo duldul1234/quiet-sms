@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand">@android:color/system_accent1_800</color>
+    <color name="brand_dark">@android:color/system_accent1_900</color>
+    <color name="accent_text">@android:color/system_accent1_200</color>
+    <color name="bubble_in">@android:color/system_neutral2_800</color>
+    <color name="bubble_out">@android:color/system_accent1_800</color>
+    <color name="chip_on">@android:color/system_accent1_700</color>
+</resources>

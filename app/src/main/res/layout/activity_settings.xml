@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical">
+
+    <include layout="@layout/toolbar" />
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <LinearLayout
+            android:id="@+id/content"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="24dp">
+
+            <!-- Notifications -->
+            <TextView style="@style/SectionHeader" android:text="Notifications" />
+
+            <Switch android:id="@+id/silence_business" style="@style/SettingSwitch"
+                android:text="Silence business senders (IDs like AX-HDFCBK, short codes)" />
+            <Switch android:id="@+id/silence_personal" style="@style/SettingSwitch"
+                android:text="Also silence personal phone numbers" />
+            <TextView style="@style/Hint"
+                android:text="Silenced messages are saved as read, with no notification. Open a conversation to mute or unmute one sender." />
+
+            <Switch android:id="@+id/notify_otp" style="@style/SettingSwitch"
+                android:text="Always notify OTPs, even from muted senders" />
+            <Switch android:id="@+id/auto_copy_otp" style="@style/SettingSwitch"
+                android:text="Auto-copy OTPs to clipboard on arrival" />
+            <Switch android:id="@+id/hide_on_lock" style="@style/SettingSwitch"
+                android:text="Hide message text on the lock screen" />
+
+            <!-- Rules -->
+            <TextView style="@style/SectionHeader" android:text="Rules" />
+
+            <TextView style="@style/Label" android:text="Always notify if a message contains (comma-separated)" />
+            <EditText android:id="@+id/notify_words" style="@style/TextField" android:hint="debited, failed, declined" />
+
+            <TextView style="@style/Label" android:text="Discard on arrival if a message contains (never stored)" />
+            <EditText android:id="@+id/discard_words" style="@style/TextField" android:hint="cashback, offer, sale" />
+
+            <Switch android:id="@+id/discard_promo" style="@style/SettingSwitch"
+                android:text="Discard promotional senders (header ending in -P)" />
+            <TextView style="@style/Hint"
+                android:text="Discarded messages are gone for good. OTPs are never discarded. The -P suffix follows the reported TRAI convention; verify it matches what you receive before turning this on." />
+
+            <!-- Auto-delete -->
+            <TextView style="@style/SectionHeader" android:text="Auto-delete" />
+
+            <TextView style="@style/Label" android:text="Business messages older than (days, 0 = never)" />
+            <EditText android:id="@+id/business_days" style="@style/NumberField" />
+
+            <TextView style="@style/Label" android:text="OTP messages older than (hours, 0 = same as business)" />
+            <EditText android:id="@+id/otp_hours" style="@style/NumberField" />
+
+            <TextView style="@style/Label" android:text="Personal messages older than (days, 0 = never)" />
+            <EditText android:id="@+id/personal_days" style="@style/NumberField" />
+
+            <TextView style="@style/Hint" android:paddingTop="8dp"
+                android:text="Runs once a day while the phone is idle and charging. Kept senders and locked messages are never deleted." />
+
+            <TextView android:id="@+id/stats" style="@style/Hint" android:paddingTop="8dp" />
+
+            <!-- Privacy -->
+            <TextView style="@style/SectionHeader" android:text="Privacy &amp; security" />
+
+            <Switch android:id="@+id/app_lock" style="@style/SettingSwitch"
+                android:text="Require fingerprint / screen lock to open" />
+            <Switch android:id="@+id/secure_screen" style="@style/SettingSwitch"
+                android:text="Block screenshots and hide app preview in Recents" />
+            <TextView style="@style/Hint" android:text="Screenshot blocking applies to screens opened after the change." />
+
+            <!-- Optional permissions -->
+            <TextView style="@style/SectionHeader" android:text="Optional" />
+
+            <Switch android:id="@+id/contact_names" style="@style/SettingSwitch"
+                android:text="Show contact names for personal numbers" />
+
+            <Button
+                android:id="@+id/dual_sim"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="Enable dual-SIM labels and SIM choice" />
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>
