@@ -77,6 +77,24 @@
                 android:textColor="?android:attr/textColorSecondary"
                 android:textSize="14sp" />
 
+            <!-- Tap to copy the OTP in the latest message. Not focusable, so the row stays clickable. -->
+            <TextView
+                android:id="@+id/otp_copy"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/otp_chip_bg"
+                android:clickable="true"
+                android:focusable="false"
+                android:paddingStart="12dp"
+                android:paddingTop="6dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="6dp"
+                android:textColor="@color/on_container"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
             <View
                 android:id="@+id/unread_dot"
                 android:layout_width="10dp"

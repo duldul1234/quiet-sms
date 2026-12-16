@@ -57,6 +57,8 @@ object Notifier {
         if (otp != null) {
             b.addAction(action(ctx, id, "Copy $otp", NotificationActionReceiver.COPY, address, otp, null))
             if (msgUri != null) b.addAction(action(ctx, id, "Copy & delete", NotificationActionReceiver.COPY_DELETE, address, otp, msgUri))
+            // A code from a person (e.g. someone sharing a delivery PIN) can still be answered.
+            if (!Sender.isBusiness(address)) b.addAction(replyAction(ctx, id, address))
             b.setTimeoutAfter(15 * 60_000L) // OTPs are useless after a few minutes
         } else {
             if (!Sender.isBusiness(address)) b.addAction(replyAction(ctx, id, address))

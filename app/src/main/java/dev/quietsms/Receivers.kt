@@ -57,7 +57,6 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         val forceNotify = Settings.containsAny(body, settings.notifyWords)
         // Clipboard on the main thread, before going async.
         if (code != null && settings.autoCopyOtp) Clip.copy(ctx, code, sensitive = true)
-        val otp = if (settings.notifyOtp) code else null
 
         val pending = goAsync()
         SmsRepo.io.execute {
@@ -76,7 +75,8 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 )
                 // Silenced messages (incl. unknown numbers by default) are stored as already-read: no badge, no notification.
                 val uri = SmsRepo.insertIncoming(ctx, address, body, first.timestampMillis, subId, first.serviceCenterAddress, read = !show)
-                if (show) Notifier.show(ctx, address, body, otp, uri)
+                // Any notification that carries a code gets the Copy / Copy & delete buttons.
+                if (show) Notifier.show(ctx, address, body, code, uri)
                 val kind = when { Sender.isBusiness(address) -> "business"; known == true -> "contact"; known == false -> "unknown"; else -> "personal" }
                 Diag.log("sms in: $kind, otp=${code != null}, spam=$spam, notified=$show, stored=${uri != null}")
                 CleanupJob.schedule(ctx)

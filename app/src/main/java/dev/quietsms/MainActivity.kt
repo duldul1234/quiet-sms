@@ -786,6 +786,14 @@ class MainActivity : BaseActivity() {
             h.title.setTypeface(null, style)
             h.snippet.text = c.snippet
             h.snippet.setTypeface(null, style)
+            // Latest message has a code: one tap copies it without opening the chat.
+            val code = Otp.find(c.snippet)
+            h.otp.visibility = if (code != null) View.VISIBLE else View.GONE
+            if (code != null) {
+                h.otp.text = "Copy $code"
+                h.otp.contentDescription = "Copy code"
+                h.otp.setOnClickListener { Clip.copy(this@MainActivity, code, sensitive = true) }
+            } else h.otp.setOnClickListener(null)
             h.date.text = Fmt.date(this@MainActivity, c.date)
             // Read mute/keep/block live from settings so toggles show immediately, even on a cached list.
             h.muted.text = (if (settings.isBlocked(c.address)) "🚫" else "") +
@@ -802,6 +810,7 @@ class MainActivity : BaseActivity() {
         val date: TextView = v.findViewById(R.id.date)
         val muted: TextView = v.findViewById(R.id.muted)
         val unreadDot: View = v.findViewById(R.id.unread_dot)
+        val otp: TextView = v.findViewById(R.id.otp_copy)
     }
 
     companion object {

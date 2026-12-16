@@ -325,6 +325,15 @@ class ThreadActivity : BaseActivity() {
             val body = v.findViewById<TextView>(R.id.body)
             body.text = m.body
             body.setBackgroundResource(if (incoming) R.drawable.bubble_in else R.drawable.bubble_out)
+            // Incoming message with a code: tap the chip under the bubble to copy it.
+            val chip = v.findViewById<TextView>(R.id.otp_copy)
+            val code = if (incoming) Otp.find(m.body) else null
+            chip.visibility = if (code != null) View.VISIBLE else View.GONE
+            if (code != null) {
+                chip.text = "Copy $code"
+                chip.contentDescription = "Copy code"
+                chip.setOnClickListener { Clip.copy(this@ThreadActivity, code, sensitive = true) }
+            } else chip.setOnClickListener(null)
             val sim = if (subs.size > 1) Sims.label(subs, m.subId)?.let { "  ·  $it" } ?: "" else ""
             val status = when (m.type) {
                 Sms.MESSAGE_TYPE_FAILED -> "  ·  Failed"
