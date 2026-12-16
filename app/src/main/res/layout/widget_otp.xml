@@ -1,36 +1,46 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Home-screen widget: latest OTP, tap to copy. RemoteViews-safe views only. -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:id="@+id/widget_root"
+<!-- Home-screen widget: latest OTP, tap to copy. RemoteViews-safe views only.
+     The card wraps its text and sits centred in the (transparent) launcher cell, so it stays slim
+     however tall the cell is. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="@drawable/widget_bg"
-    android:gravity="center_vertical"
-    android:orientation="vertical"
-    android:paddingStart="16dp"
-    android:paddingTop="8dp"
-    android:paddingEnd="16dp"
-    android:paddingBottom="8dp">
+    android:layout_height="match_parent">
 
-    <TextView
-        android:id="@+id/widget_code"
-        android:layout_width="wrap_content"
+    <LinearLayout
+        android:id="@+id/widget_root"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:fontFamily="monospace"
-        android:letterSpacing="0.1"
-        android:maxLines="1"
-        android:text="No code"
-        android:textColor="@color/accent_text"
-        android:textSize="24sp"
-        android:textStyle="bold" />
+        android:layout_gravity="center_vertical"
+        android:background="@drawable/widget_bg"
+        android:orientation="vertical"
+        android:paddingStart="16dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="6dp">
 
-    <TextView
-        android:id="@+id/widget_from"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:text="Codes from the last 15 min show here"
-        android:textColor="@color/on_container"
-        android:textSize="12sp" />
-</LinearLayout>
+        <TextView
+            android:id="@+id/widget_code"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:includeFontPadding="false"
+            android:letterSpacing="0.1"
+            android:maxLines="1"
+            android:text="No code"
+            android:textColor="@color/accent_text"
+            android:textSize="22sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/widget_from"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:text="Codes from the last 15 min show here"
+            android:textColor="@color/on_container"
+            android:textSize="12sp" />
+    </LinearLayout>
+</FrameLayout>
