@@ -284,7 +284,18 @@ object SmsRepo {
         return if (subId >= 0) SmsManager.getSmsManagerForSubscriptionId(subId) else SmsManager.getDefault()
     }
 
-    fun send(ctx: Context, address: String, text: String, subId: Int = -1) {
+    /**
+     * A saved SIM choice that no longer exists (SIMs can be renumbered after the SMS store is cleared)
+     * falls back to the default SIM instead of failing. Unknown (no phone-state permission) keeps the choice.
+     */
+    private fun usableSub(ctx: Context, subId: Int): Int {
+        if (subId < 0) return subId
+        val active = Sims.active(ctx)
+        return if (active.isEmpty() || active.any { it.subscriptionId == subId }) subId else -1
+    }
+
+    fun send(ctx: Context, address: String, text: String, requestedSubId: Int = -1) {
+        val subId = usableSub(ctx, requestedSubId)
         val v = ContentValues().apply {
             put(Sms.ADDRESS, address); put(Sms.BODY, text)
             put(Sms.DATE, System.currentTimeMillis()); put(Sms.READ, 1); put(Sms.SEEN, 1)
@@ -698,6 +709,8 @@ object SmsRepo {
         var line = 0
         var inserted = 0
         val chunk = ArrayList<ContentValues>(200)
+        // SIM ids can change when the store is cleared: keep a message's SIM only if it still exists.
+        val activeSubs = Sims.active(ctx).map { it.subscriptionId }.toSet()
         fun flush() {
             if (chunk.isEmpty()) return
             inserted += ctx.contentResolver.bulkInsert(URI, chunk.toTypedArray())
@@ -716,7 +729,8 @@ object SmsRepo {
                     put(Sms.ADDRESS, o.getString("a")); put(Sms.BODY, o.getString("b"))
                     put(Sms.DATE, o.getLong("d")); put(Sms.DATE_SENT, o.getLong("ds"))
                     put(Sms.TYPE, o.getInt("t")); put(Sms.READ, o.getInt("r")); put(Sms.SEEN, 1)
-                    if (o.getInt("s") >= 0) put(Sms.SUBSCRIPTION_ID, o.getInt("s"))
+                    val sub = o.getInt("s")
+                    if (sub >= 0 && (activeSubs.isEmpty() || sub in activeSubs)) put(Sms.SUBSCRIPTION_ID, sub)
                 }
                 if (chunk.size == 200) flush()
             }

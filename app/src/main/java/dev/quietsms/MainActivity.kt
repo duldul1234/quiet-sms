@@ -363,7 +363,10 @@ class MainActivity : BaseActivity() {
                     "1. Tap Open below. If it doesn't open, go to Settings → Apps → ⋮ Show system → \"Phone and Messaging Storage\".\n" +
                     "2. Storage → Clear storage (or Clear data).\n" +
                     "3. Come back to Quiet SMS. It will offer to restore your $n messages.\n\n" +
-                    "If Clear storage is greyed out, your phone doesn't allow this route: tap Discard backup and use Delete in bulk instead.\n\n" +
+                    "If Clear storage is greyed out, keep this backup and clear the store from a computer instead: " +
+                    "turn on USB debugging, connect the phone and run\n" +
+                    "adb shell pm clear com.android.providers.telephony\n" +
+                    "then restart the phone and open Quiet SMS.\n\n" +
                     "Optional: save a copy of the backup to your files first."
             )
             .setPositiveButton("Open") { _, _ -> openTelephonyStorage() }
