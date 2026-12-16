@@ -118,6 +118,26 @@ object Spam {
     }
 }
 
+/** Who gets a notification. Pure functions so the rules can be unit-tested. */
+object Alerts {
+    /**
+     * Is this sender silenced? The sender's own choice ([mode] "mute" / "notify") wins; otherwise the defaults
+     * for their kind. [known]: saved in contacts; null = can't tell (no contacts access), which never silences.
+     */
+    fun silenced(
+        mode: String?, business: Boolean, known: Boolean?,
+        silenceBusiness: Boolean, silencePersonal: Boolean, quietUnknown: Boolean,
+    ): Boolean = when (mode) {
+        "mute" -> true
+        "notify" -> false
+        else -> if (business) silenceBusiness else silencePersonal || (quietUnknown && known == false)
+    }
+
+    /** Does an incoming message notify? If not, it is stored as already read. OTPs and "always notify" words win. */
+    fun notifies(silenced: Boolean, otp: Boolean, notifyOtp: Boolean, forced: Boolean, spam: Boolean): Boolean =
+        !spam && ((otp && notifyOtp) || forced || !silenced)
+}
+
 /** User settings, per-sender overrides, keyword rules and cleanup stats. */
 class Settings(ctx: Context) {
     private val p: SharedPreferences = ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -140,6 +160,7 @@ class Settings(ctx: Context) {
     // Notifications
     var silenceBusiness by bool("silence_business", true)
     var silencePersonal by bool("silence_personal", false)
+    var quietUnknown by bool("quiet_unknown", true)   // personal numbers not in contacts: no notification, stored read
     var notifyOtp by bool("notify_otp", true)
     var autoCopyOtp by bool("auto_copy_otp", true)
     var hideOnLockScreen by bool("hide_on_lock", true)
@@ -156,7 +177,8 @@ class Settings(ctx: Context) {
     // Privacy
     var appLock by bool("app_lock", false)
     var secureScreen by bool("secure_screen", true)
-    var contactNames by bool("contact_names", false)
+    var contactNames by bool("contact_names", true)
+    var contactsAsked by bool("contacts_asked", false) // asked for contacts access once at first launch
 
     // Retention (0 = never; otpHours 0 = same as business)
     var businessDays by int("business_days", 7)
@@ -175,12 +197,14 @@ class Settings(ctx: Context) {
     var overnightJob by str("overnight_job", "")      // unfinished background delete to resume, "" = none
     var msPerRow by int("ms_per_row_v2", 0)          // measured delete cost (conversation-ordered), 0 = not measured yet
 
-    fun isSilenced(address: String?): Boolean =
-        when (p.getString("mode_" + Sender.key(address), null)) {
-            "mute" -> true
-            "notify" -> false
-            else -> if (Sender.isBusiness(address)) silenceBusiness else silencePersonal
-        }
+    /**
+     * [known]: is this personal number saved in contacts (null = unknown or not looked up). Pass it wherever the
+     * lookup is available so unknown numbers count as silenced; bulk "delete muted" passes nothing on purpose.
+     */
+    fun isSilenced(address: String?, known: Boolean? = null): Boolean = Alerts.silenced(
+        p.getString("mode_" + Sender.key(address), null), Sender.isBusiness(address), known,
+        silenceBusiness, silencePersonal, quietUnknown,
+    )
 
     fun setSilenced(address: String?, silenced: Boolean) {
         p.edit().putString("mode_" + Sender.key(address), if (silenced) "mute" else "notify").apply()

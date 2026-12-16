@@ -9,7 +9,7 @@ import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.telephony.SubscriptionInfo
 import android.telephony.SubscriptionManager
 
-/** Optional contact names for personal numbers (needs READ_CONTACTS, opt-in in Settings). */
+/** Contact names for personal numbers and "is this a saved contact?" (needs READ_CONTACTS; asked once at first launch). */
 object Contacts {
     /** Sender key (last 10 digits) → contact name, read in ONE query and kept for a few minutes. */
     @Volatile private var book: Map<String, String>? = null

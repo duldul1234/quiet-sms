@@ -85,9 +85,18 @@ class MainActivity : BaseActivity() {
         Notifier.ensureChannels(this)
         OvernightDeleteService.ensureChannel(this)
         CleanupJob.schedule(this)
+        // Notifications, plus contacts once (names and "unknown number" detection are on by default).
+        val wanted = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIF)
+        ) wanted += Manifest.permission.POST_NOTIFICATIONS
+        if ((settings.contactNames || settings.quietUnknown) && !settings.contactsAsked &&
+            checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            wanted += Manifest.permission.READ_CONTACTS
+            settings.contactsAsked = true
+        }
+        if (wanted.isNotEmpty()) requestPermissions(wanted.toTypedArray(), REQ_NOTIF)
 
         // Show the last list immediately; a fresh load replaces it.
         SmsRepo.cache?.let { all = it; loaded = true; render() }
@@ -717,6 +726,15 @@ class MainActivity : BaseActivity() {
             .show()
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val i = permissions.indexOf(Manifest.permission.READ_CONTACTS)
+        if (i >= 0 && grantResults.getOrNull(i) == PackageManager.PERMISSION_GRANTED) {
+            Contacts.clear()
+            load() // show names now
+        }
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         when (requestCode) {
             REQ_ROLE -> { refreshBanner(); load(); return }
@@ -771,7 +789,7 @@ class MainActivity : BaseActivity() {
             h.date.text = Fmt.date(this@MainActivity, c.date)
             // Read mute/keep/block live from settings so toggles show immediately, even on a cached list.
             h.muted.text = (if (settings.isBlocked(c.address)) "🚫" else "") +
-                (if (settings.isKept(c.address)) "🔒" else "") + (if (settings.isSilenced(c.address)) "🔕" else "")
+                (if (settings.isKept(c.address)) "🔒" else "") + (if (settings.isSilenced(c.address, c.known)) "🔕" else "")
             h.unreadDot.visibility = if (unread) View.VISIBLE else View.GONE
             return v
         }

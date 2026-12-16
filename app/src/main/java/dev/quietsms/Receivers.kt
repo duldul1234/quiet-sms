@@ -55,26 +55,30 @@ class SmsDeliverReceiver : BroadcastReceiver() {
         }
 
         val forceNotify = Settings.containsAny(body, settings.notifyWords)
-        val silenced = settings.isSilenced(address) && !forceNotify
         // Clipboard on the main thread, before going async.
         if (code != null && settings.autoCopyOtp) Clip.copy(ctx, code, sensitive = true)
         val otp = if (settings.notifyOtp) code else null
-        val notify = !silenced || otp != null
 
         val pending = goAsync()
         SmsRepo.io.execute {
             try {
+                // Saved in contacts? (null for business senders or without contacts access.) Cached contact book.
+                val known = Contacts.isKnown(ctx, address)
                 // Suspected spam (never an OTP): discarded if the user chose that, otherwise stored silently.
-                val spam = code == null && Spam.suspected(address, body, settings.spamWords, Contacts.isKnown(ctx, address))
+                val spam = code == null && Spam.suspected(address, body, settings.spamWords, known)
                 if (spam && settings.discardSpam) {
                     settings.recordDiscarded()
                     return@execute
                 }
-                val show = notify && !spam
-                // Silenced messages are stored as already-read: no unread badge, no notification.
+                val show = Alerts.notifies(
+                    silenced = settings.isSilenced(address, known), otp = code != null, notifyOtp = settings.notifyOtp,
+                    forced = forceNotify, spam = spam,
+                )
+                // Silenced messages (incl. unknown numbers by default) are stored as already-read: no badge, no notification.
                 val uri = SmsRepo.insertIncoming(ctx, address, body, first.timestampMillis, subId, first.serviceCenterAddress, read = !show)
                 if (show) Notifier.show(ctx, address, body, otp, uri)
-                Diag.log("sms in: ${if (Sender.isBusiness(address)) "business" else "personal"}, otp=${code != null}, spam=$spam, notified=$show, stored=${uri != null}")
+                val kind = when { Sender.isBusiness(address) -> "business"; known == true -> "contact"; known == false -> "unknown"; else -> "personal" }
+                Diag.log("sms in: $kind, otp=${code != null}, spam=$spam, notified=$show, stored=${uri != null}")
                 CleanupJob.schedule(ctx)
             } catch (e: Exception) {
                 Diag.error("sms receive", e)

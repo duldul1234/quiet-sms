@@ -96,3 +96,28 @@ class SpamTest {
     @Test fun otpNeverSpam() = assertFalse(spam("AX-ABCDEF", "123456 is your OTP. Claim now to verify"))
     @Test fun normalTransaction() = assertFalse(spam("JD-HDFCBK-S", "Rs 500 debited from a/c XX1234 on 06-12-26"))
 }
+
+class AlertsTest {
+    // Defaults: business silenced, contacts notify, unknown numbers quiet.
+    private fun silenced(mode: String? = null, business: Boolean = false, known: Boolean? = null, quietUnknown: Boolean = true) =
+        Alerts.silenced(mode, business, known, silenceBusiness = true, silencePersonal = false, quietUnknown = quietUnknown)
+
+    @Test fun contactNotifies() = assertFalse(silenced(known = true))
+    @Test fun unknownNumberIsQuiet() = assertTrue(silenced(known = false))
+    @Test fun unknownNumberNotifiesWhenSettingOff() = assertFalse(silenced(known = false, quietUnknown = false))
+    @Test fun noContactsAccessNeverSilences() = assertFalse(silenced(known = null))
+    @Test fun businessFollowsBusinessSetting() = assertTrue(silenced(business = true))
+    @Test fun unmutedUnknownNumberNotifies() = assertFalse(silenced(mode = "notify", known = false))
+    @Test fun mutedContactIsQuiet() = assertTrue(silenced(mode = "mute", known = true))
+
+    @Test fun otpFromUnknownStillNotifies() =
+        assertTrue(Alerts.notifies(silenced = true, otp = true, notifyOtp = true, forced = false, spam = false))
+    @Test fun otpQuietWhenOtpAlertsOff() =
+        assertFalse(Alerts.notifies(silenced = true, otp = true, notifyOtp = false, forced = false, spam = false))
+    @Test fun alwaysNotifyWordWins() =
+        assertTrue(Alerts.notifies(silenced = true, otp = false, notifyOtp = true, forced = true, spam = false))
+    @Test fun spamNeverNotifies() =
+        assertFalse(Alerts.notifies(silenced = false, otp = false, notifyOtp = true, forced = true, spam = true))
+    @Test fun silencedPlainMessageIsQuiet() =
+        assertFalse(Alerts.notifies(silenced = true, otp = false, notifyOtp = true, forced = false, spam = false))
+}

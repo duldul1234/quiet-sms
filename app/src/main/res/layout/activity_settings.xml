@@ -26,10 +26,12 @@
 
             <Switch android:id="@+id/silence_business" style="@style/SettingSwitch"
                 android:text="Silence business senders (IDs like AX-HDFCBK, short codes)" />
+            <Switch android:id="@+id/quiet_unknown" style="@style/SettingSwitch"
+                android:text="Silence numbers not in your contacts" />
             <Switch android:id="@+id/silence_personal" style="@style/SettingSwitch"
-                android:text="Also silence personal phone numbers" />
+                android:text="Also silence your contacts" />
             <TextView style="@style/Hint"
-                android:text="Silenced messages are saved as read, with no notification. Open a conversation to mute or unmute one sender." />
+                android:text="Silenced messages are saved as read, with no notification. OTPs and your always-notify words still notify. Spotting unknown numbers needs contacts access. Open a conversation to mute or unmute one sender." />
 
             <Switch android:id="@+id/notify_otp" style="@style/SettingSwitch"
                 android:text="Always notify OTPs, even from muted senders" />

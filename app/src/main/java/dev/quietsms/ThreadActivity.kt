@@ -40,6 +40,7 @@ class ThreadActivity : BaseActivity() {
     private var pickedName: String? = null
     @Volatile private var threadIds = LongArray(0)
     @Volatile private var address = ""
+    @Volatile private var known: Boolean? = null // saved in contacts; unknown numbers are quiet by default
     private var subs: List<SubscriptionInfo> = emptyList()
     private val adapter = MsgAdapter()
     private val handler = Handler(Looper.getMainLooper())
@@ -82,7 +83,8 @@ class ThreadActivity : BaseActivity() {
             title = Sender.display(address)
             SmsRepo.chat.execute {
                 val name = Contacts.label(this, address)
-                runOnUiThread { title = name }
+                known = Contacts.isKnown(this, address)
+                runOnUiThread { title = name; invalidateOptionsMenu() }
             }
         }
 
@@ -224,7 +226,7 @@ class ThreadActivity : BaseActivity() {
 
     // ---- top menu ----
 
-    private fun muteTitle() = if (settings.isSilenced(address)) "Unmute (notify me)" else "Mute (no notifications)"
+    private fun muteTitle() = if (settings.isSilenced(address, known)) "Unmute (notify me)" else "Mute (no notifications)"
     private fun keepTitle() = if (settings.isKept(address)) "Stop keeping" else "Keep forever (never auto-delete)"
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -270,7 +272,7 @@ class ThreadActivity : BaseActivity() {
         when (item.itemId) {
             android.R.id.home -> close()
             10 -> {
-                val nowSilenced = !settings.isSilenced(address)
+                val nowSilenced = !settings.isSilenced(address, known)
                 settings.setSilenced(address, nowSilenced)
                 toast(if (nowSilenced) "Muted" else "Notifications on")
             }

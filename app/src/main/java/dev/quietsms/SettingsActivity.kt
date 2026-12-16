@@ -32,6 +32,16 @@ class SettingsActivity : BaseActivity() {
 
         bindSwitch(R.id.silence_business, settings::silenceBusiness)
         bindSwitch(R.id.silence_personal, settings::silencePersonal)
+        // Telling unknown numbers apart needs the contact list.
+        findViewById<Switch>(R.id.quiet_unknown).apply {
+            isChecked = settings.quietUnknown
+            setOnCheckedChangeListener { _, on ->
+                settings.quietUnknown = on
+                if (on && !hasPermission(Manifest.permission.READ_CONTACTS)) {
+                    requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), REQ_CONTACTS_QUIET)
+                }
+            }
+        }
         bindSwitch(R.id.notify_otp, settings::notifyOtp)
         bindSwitch(R.id.auto_copy_otp, settings::autoCopyOtp)
         bindSwitch(R.id.hide_on_lock, settings::hideOnLockScreen)
@@ -180,6 +190,9 @@ class SettingsActivity : BaseActivity() {
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
         when (requestCode) {
             REQ_CONTACTS -> if (!granted) { contactNames.isChecked = false; settings.contactNames = false }
+            REQ_CONTACTS_QUIET -> if (granted) Contacts.clear() else Toast.makeText(
+                this, "Without contacts access, unknown numbers can't be spotted, so they still notify.", Toast.LENGTH_LONG
+            ).show()
             REQ_PHONE -> if (granted) findViewById<Button>(R.id.dual_sim).text = "Dual-SIM support enabled"
         }
     }
@@ -192,5 +205,6 @@ class SettingsActivity : BaseActivity() {
     companion object {
         private const val REQ_CONTACTS = 20
         private const val REQ_PHONE = 21
+        private const val REQ_CONTACTS_QUIET = 22
     }
 }
