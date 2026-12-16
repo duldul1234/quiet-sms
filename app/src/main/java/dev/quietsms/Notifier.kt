@@ -30,6 +30,18 @@ object Notifier {
         nm.createNotificationChannel(NotificationChannel(CH_MSG, "Unmuted senders", NotificationManager.IMPORTANCE_HIGH))
     }
 
+    /** Would a message notification actually appear? False if notifications are denied or the channel is turned off. */
+    fun canPost(ctx: Context, otp: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return false
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        if (!nm.areNotificationsEnabled()) return false
+        ensureChannels(ctx)
+        val ch = nm.getNotificationChannel(if (otp) CH_OTP else CH_MSG)
+        return ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
     /** Call off the main thread (contact lookup). */
     fun show(ctx: Context, address: String, body: String, otp: String?, msgUri: Uri?) {
         if (Build.VERSION.SDK_INT >= 33 &&

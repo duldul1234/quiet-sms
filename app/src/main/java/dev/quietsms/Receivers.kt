@@ -69,16 +69,19 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                     settings.recordDiscarded()
                     return@execute
                 }
-                val show = Alerts.notifies(
+                val wanted = Alerts.notifies(
                     silenced = settings.isSilenced(address, known), otp = code != null, notifyOtp = settings.notifyOtp,
                     forced = forceNotify, spam = spam,
                 )
-                // Silenced messages (incl. unknown numbers by default) are stored as already-read: no badge, no notification.
+                // If Android would block the notification (permission or channel off), treat it as skipped too.
+                val show = wanted && Notifier.canPost(ctx, otp = code != null)
+                // Every message that gets no notification is stored as already-read: no badge, nothing to clear later.
                 val uri = SmsRepo.insertIncoming(ctx, address, body, first.timestampMillis, subId, first.serviceCenterAddress, read = !show)
                 // Any notification that carries a code gets the Copy / Copy & delete buttons.
                 if (show) Notifier.show(ctx, address, body, code, uri)
                 val kind = when { Sender.isBusiness(address) -> "business"; known == true -> "contact"; known == false -> "unknown"; else -> "personal" }
-                Diag.log("sms in: $kind, otp=${code != null}, spam=$spam, notified=$show, stored=${uri != null}")
+                Diag.log("sms in: $kind, otp=${code != null}, spam=$spam, notified=$show" +
+                    (if (wanted && !show) " (notifications blocked)" else "") + ", stored=${uri != null}")
                 CleanupJob.schedule(ctx)
             } catch (e: Exception) {
                 Diag.error("sms receive", e)

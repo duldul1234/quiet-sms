@@ -139,6 +139,7 @@ class MainActivity : BaseActivity() {
                 it.known = Contacts.isKnown(this, it.address)
                 if (names && it.known == true) it.name = Contacts.label(this, it.address)
             }
+            markQuietRead(data)
             runOnUiThread {
                 loadRunning = false
                 if (seq == loadSeq) {
@@ -148,6 +149,33 @@ class MainActivity : BaseActivity() {
                 }
                 if (loadAgain) { loadAgain = false; load() }
             }
+        }
+    }
+
+    /**
+     * Unread messages that never got a notification (muted senders, unknown numbers, spam, blocked) are marked read,
+     * e.g. older ones from before these rules or from another SMS app. Self-limiting: the next load finds none.
+     * Skips a conversation whose latest message did notify (an OTP or an always-notify word).
+     */
+    private fun markQuietRead(data: List<Conversation>) {
+        if (!SmsRepo.isDefault(this)) return
+        val blocked = settings.blockedKeys
+        val words = settings.spamWords
+        val notifyWords = settings.notifyWords
+        val quiet = data.filter { c ->
+            c.unread > 0 &&
+                (settings.isSilenced(c.address, c.known) || isSpam(c, blocked, words)) &&
+                !(settings.notifyOtp && Otp.find(c.snippet) != null) &&
+                !Settings.containsAny(c.snippet, notifyWords)
+        }
+        if (quiet.isEmpty()) return
+        val ids = quiet.flatMap { it.threadIds }.toLongArray()
+        quiet.forEach { it.unread = 0 } // shown as read right away
+        SmsRepo.io.execute {
+            try {
+                SmsRepo.markRead(this, ids)
+                Diag.log("marked read: ${quiet.size} conversation(s) with no notifications")
+            } catch (e: Exception) { Diag.error("mark quiet read", e) }
         }
     }
 
