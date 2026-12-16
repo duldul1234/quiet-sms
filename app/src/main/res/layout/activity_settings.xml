@@ -37,8 +37,23 @@
                 android:text="Always notify OTPs, even from muted senders" />
             <Switch android:id="@+id/auto_copy_otp" style="@style/SettingSwitch"
                 android:text="Auto-copy OTPs to clipboard on arrival" />
+            <Switch android:id="@+id/delete_copied_otp" style="@style/SettingSwitch"
+                android:text="Delete an OTP message 10 minutes after its code is copied" />
+            <TextView style="@style/Hint"
+                android:text="Kept senders are never deleted. Add the Latest OTP widget from your home screen's widget list." />
             <Switch android:id="@+id/hide_on_lock" style="@style/SettingSwitch"
                 android:text="Hide message text on the lock screen" />
+
+            <!-- Quick replies -->
+            <TextView style="@style/SectionHeader" android:text="Quick replies" />
+            <TextView style="@style/Label" android:text="One per line (up to 8). Shown in chats and on message notifications." />
+            <EditText
+                android:id="@+id/quick_replies"
+                style="@style/TextField"
+                android:gravity="top"
+                android:inputType="textMultiLine|textCapSentences"
+                android:maxLines="8"
+                android:minLines="3" />
 
             <!-- Rules -->
             <TextView style="@style/SectionHeader" android:text="Rules" />

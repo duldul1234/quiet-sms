@@ -53,6 +53,9 @@
             <RadioButton android:id="@+id/filter_all" style="@style/Chip" android:text="All" />
             <RadioButton android:id="@+id/filter_personal" style="@style/Chip" android:text="Personal" />
             <RadioButton android:id="@+id/filter_otp" style="@style/Chip" android:text="OTP" />
+            <RadioButton android:id="@+id/filter_txn" style="@style/Chip" android:text="Transactions" />
+            <RadioButton android:id="@+id/filter_delivery" style="@style/Chip" android:text="Deliveries" />
+            <RadioButton android:id="@+id/filter_offers" style="@style/Chip" android:text="Offers" />
             <RadioButton android:id="@+id/filter_business" style="@style/Chip" android:text="Business" />
             <RadioButton android:id="@+id/filter_spam" style="@style/Chip" android:text="Spam" />
         </RadioGroup>

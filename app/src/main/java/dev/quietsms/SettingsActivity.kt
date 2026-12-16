@@ -44,12 +44,14 @@ class SettingsActivity : BaseActivity() {
         }
         bindSwitch(R.id.notify_otp, settings::notifyOtp)
         bindSwitch(R.id.auto_copy_otp, settings::autoCopyOtp)
+        bindSwitch(R.id.delete_copied_otp, settings::deleteCopiedOtp)
         bindSwitch(R.id.hide_on_lock, settings::hideOnLockScreen)
         bindSwitch(R.id.discard_promo, settings::discardPromo)
         bindSwitch(R.id.secure_screen, settings::secureScreen)
         bindSwitch(R.id.discard_spam, settings::discardSpam)
         bindText(R.id.spam_words, settings::spamWords)
 
+        bindText(R.id.quick_replies, settings::quickReplies)
         bindText(R.id.notify_words, settings::notifyWords)
         bindText(R.id.discard_words, settings::discardWords)
         bindNumber(R.id.business_days, settings::businessDays)

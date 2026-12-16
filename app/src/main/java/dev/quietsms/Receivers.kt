@@ -9,6 +9,7 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.BroadcastReceiver
 import android.content.ComponentName
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -79,7 +80,12 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 val uri = SmsRepo.insertIncoming(ctx, address, body, first.timestampMillis, subId, first.serviceCenterAddress, read = !show)
                 // Any notification that carries a code gets the Copy / Copy & delete buttons.
                 if (show) Notifier.show(ctx, address, body, code, uri)
-                val kind = when { Sender.isBusiness(address) -> "business"; known == true -> "contact"; known == false -> "unknown"; else -> "personal" }
+                if (code != null) {
+                    // Auto-copied on arrival counts as copied for "delete after copying".
+                    if (settings.autoCopyOtp && uri != null) OtpAutoDelete.copied(ctx, runCatching { ContentUris.parseId(uri) }.getOrNull())
+                    OtpWidget.render(ctx)
+                }
+                val kind =when { Sender.isBusiness(address) -> "business"; known == true -> "contact"; known == false -> "unknown"; else -> "personal" }
                 Diag.log("sms in: $kind, otp=${code != null}, spam=$spam, notified=$show" +
                     (if (wanted && !show) " (notifications blocked)" else "") + ", stored=${uri != null}")
                 CleanupJob.schedule(ctx)
@@ -194,13 +200,14 @@ class OtpTileService : TileService() {
     private fun copyLatest() {
         SmsRepo.io.execute {
             val hit = if (checkSelfPermission(Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED)
-                SmsRepo.latestOtp(this, 15 * 60_000L) else null
+                SmsRepo.latestOtpHit(this, 15 * 60_000L) else null
+            if (hit != null) OtpAutoDelete.copied(this, hit.id)
             Handler(Looper.getMainLooper()).post {
                 if (hit == null) {
                     Toast.makeText(this, "No OTP in the last 15 minutes", Toast.LENGTH_SHORT).show()
                 } else {
-                    Clip.copy(this, hit.first, sensitive = true)
-                    Toast.makeText(this, "Copied OTP from ${Sender.display(hit.second)}", Toast.LENGTH_SHORT).show()
+                    Clip.copy(this, hit.code, sensitive = true)
+                    Toast.makeText(this, "Copied OTP from ${Sender.display(hit.address)}", Toast.LENGTH_SHORT).show()
                 }
             }
         }

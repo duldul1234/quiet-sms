@@ -9,6 +9,7 @@ import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -66,14 +67,16 @@ object Notifier {
             .setAutoCancel(true)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setShowWhen(true)
+        // Scam shield: flag it right on the notification.
+        if (Scam.warning(address, body, Contacts.isKnown(ctx, address)) != null) b.setSubText("⚠ Possible scam")
         if (otp != null) {
-            b.addAction(action(ctx, id, "Copy $otp", NotificationActionReceiver.COPY, address, otp, null))
+            b.addAction(action(ctx, id, "Copy $otp", NotificationActionReceiver.COPY, address, otp, msgUri))
             if (msgUri != null) b.addAction(action(ctx, id, "Copy & delete", NotificationActionReceiver.COPY_DELETE, address, otp, msgUri))
             // A code from a person (e.g. someone sharing a delivery PIN) can still be answered.
-            if (!Sender.isBusiness(address)) b.addAction(replyAction(ctx, id, address))
+            if (!Sender.isBusiness(address)) b.addAction(replyAction(ctx, id, address, settings))
             b.setTimeoutAfter(15 * 60_000L) // OTPs are useless after a few minutes
         } else {
-            if (!Sender.isBusiness(address)) b.addAction(replyAction(ctx, id, address))
+            if (!Sender.isBusiness(address)) b.addAction(replyAction(ctx, id, address, settings))
             b.addAction(action(ctx, id, "Mark read", NotificationActionReceiver.MARK_READ, address, null, null))
             b.addAction(action(ctx, id, "Mute sender", NotificationActionReceiver.MUTE, address, null, null))
         }
@@ -105,14 +108,18 @@ object Notifier {
     const val REPLY_KEY = "reply_text"
 
     /** Inline "Reply" box on the notification. Mutable only because RemoteInput must add the typed text; the target is explicit. */
-    private fun replyAction(ctx: Context, nid: Int, address: String): Notification.Action {
+    private fun replyAction(ctx: Context, nid: Int, address: String, settings: Settings): Notification.Action {
         val i = Intent(ctx, NotificationActionReceiver::class.java)
             .setAction(NotificationActionReceiver.REPLY)
             .putExtra("address", address)
             .putExtra("nid", nid)
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
         val pi = PendingIntent.getBroadcast(ctx, nid * 31 + NotificationActionReceiver.REPLY.hashCode(), i, flags)
-        val input = RemoteInput.Builder(REPLY_KEY).setLabel("Reply").build()
+        // Saved quick replies appear as one-tap choices (tapping one sends it).
+        val choices = QuickReplies.parse(settings.quickReplies)
+        val input = RemoteInput.Builder(REPLY_KEY).setLabel("Reply")
+            .apply { if (choices.isNotEmpty()) setChoices(choices.toTypedArray<CharSequence>()) }
+            .build()
         return Notification.Action.Builder(null as Icon?, "Reply", pi).addRemoteInput(input).build()
     }
 
@@ -147,13 +154,24 @@ class NotificationActionReceiver : BroadcastReceiver() {
             return
         }
         val address = intent.getStringExtra("address").orEmpty()
-        ctx.getSystemService(NotificationManager::class.java).cancel(intent.getIntExtra("nid", 0))
+        // The widget's Copy has no notification to dismiss.
+        if (intent.hasExtra("nid")) ctx.getSystemService(NotificationManager::class.java).cancel(intent.getIntExtra("nid", 0))
         when (intent.action) {
-            COPY -> intent.getStringExtra("code")?.let { Clip.copy(ctx, it, sensitive = true) }
+            COPY -> {
+                intent.getStringExtra("code")?.let { Clip.copy(ctx, it, sensitive = true) }
+                // From the widget (msg_id) or a notification (uri): lets "delete after copying" find the message.
+                val msgId = intent.getLongExtra("msg_id", -1L).takeIf { it > 0 }
+                    ?: intent.getStringExtra("uri")?.let { runCatching { ContentUris.parseId(Uri.parse(it)) }.getOrNull() }
+                OtpAutoDelete.copied(ctx, msgId)
+            }
             COPY_DELETE -> {
                 intent.getStringExtra("code")?.let { Clip.copy(ctx, it, sensitive = true) }
                 val uri = intent.getStringExtra("uri")?.let(Uri::parse) ?: return
-                background { if (SmsRepo.isDefault(ctx)) ctx.contentResolver.delete(uri, null, null); SmsRepo.cache = null }
+                background {
+                    if (SmsRepo.isDefault(ctx)) ctx.contentResolver.delete(uri, null, null)
+                    SmsRepo.cache = null
+                    OtpWidget.render(ctx)
+                }
             }
             MARK_READ -> background { SmsRepo.markRead(ctx, SmsRepo.threadIdsFor(ctx, address)); SmsRepo.cache = null }
             REPLY -> {

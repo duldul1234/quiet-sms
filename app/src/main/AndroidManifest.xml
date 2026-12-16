@@ -122,6 +122,20 @@
         </service>
 
         <receiver android:name=".NotificationActionReceiver" android:exported="false" />
+        <receiver android:name=".OtpDeleteReceiver" android:exported="false" />
+
+        <!-- Home-screen widget: latest OTP. Exported only because the launcher must reach it; it just redraws. -->
+        <receiver
+            android:name=".OtpWidget"
+            android:exported="true"
+            android:label="Latest OTP">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/otp_widget_info" />
+        </receiver>
         <receiver android:name=".SmsSentReceiver" android:exported="false" />
     </application>
 </manifest>

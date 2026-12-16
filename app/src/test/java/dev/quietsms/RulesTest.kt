@@ -121,3 +121,85 @@ class AlertsTest {
     @Test fun silencedPlainMessageIsQuiet() =
         assertFalse(Alerts.notifies(silenced = true, otp = false, notifyOtp = true, forced = false, spam = false))
 }
+
+/** Synthetic examples only (made-up senders, numbers and links). */
+class ScamTest {
+    private val stranger = "+919800000001"
+    private val bank = "AX-EXMBNK-S"
+
+    @Test fun strangerAsksForOtp() =
+        assertEquals(Scam.ASKS_CODE, Scam.warning(stranger, "Hi, I sent a code to your phone by mistake, please send me the OTP", false))
+    @Test fun normalOtpWordingIsNotAScam() =
+        assertNull(Scam.warning(stranger, "123456 is your login code. Do not share this OTP with anyone.", false))
+    @Test fun neverShareIsNotAScam() =
+        assertNull(Scam.warning(stranger, "Never share your PIN or code with anyone", null))
+    @Test fun linkWithPressure() =
+        assertEquals(Scam.LINK_PRESSURE, Scam.warning(stranger, "Your KYC is expiring today. Update at http://example.xyz/k", false))
+    @Test fun linkWithoutPressureIsFine() =
+        assertNull(Scam.warning(stranger, "Photos from the trip: https://example.com/album", false))
+    @Test fun apkFromAnyone() =
+        assertEquals(Scam.INSTALL, Scam.warning(bank, "Install our app: example.com/app.apk", null))
+    @Test fun savedContactNeverWarned() =
+        assertNull(Scam.warning(stranger, "please send me the OTP, urgent kyc http://x.xyz/a.apk", true))
+    @Test fun businessLinksNotFlagged() =
+        assertNull(Scam.warning(bank, "Your card is blocked. Unblock at https://example.com/help", null))
+}
+
+class TopicsTest {
+    private val bank = "AX-EXMBNK-S"
+    private val shop = "VM-EXSHOP-P"
+
+    @Test fun otpWins() = assertEquals(Topic.OTP, Topics.of(bank, "482913 is your OTP for a txn of Rs 500. Do not share."))
+    @Test fun debit() = assertEquals(Topic.TRANSACTION, Topics.of(bank, "Rs.1,250.00 debited from A/c XX0000 via UPI. Avl bal Rs 9,000"))
+    @Test fun credit() = assertEquals(Topic.TRANSACTION, Topics.of(bank, "INR 5,000 credited to your account by NEFT"))
+    @Test fun delivered() = assertEquals(Topic.DELIVERY, Topics.of(bank, "Your order #A123 has been delivered. Rate us!"))
+    @Test fun outForDelivery() = assertEquals(Topic.DELIVERY, Topics.of(bank, "Your parcel is out for delivery today"))
+    @Test fun offer() = assertEquals(Topic.OFFER, Topics.of(bank, "Flat 50% off on shoes! Shop now, limited time"))
+    @Test fun promoCategory() = assertEquals(Topic.OFFER, Topics.of(shop, "New arrivals are here"))
+    @Test fun offerWithMoneyWordsIsOffer() = assertEquals(Topic.OFFER, Topics.of(bank, "Get cashback up to Rs 500 on your next payment. T&C apply"))
+    @Test fun personalIsOther() = assertEquals(Topic.OTHER, Topics.of("+919800000001", "Paid you Rs 200 for lunch"))
+    @Test fun plainIsOther() = assertEquals(Topic.OTHER, Topics.of(bank, "Your statement is ready"))
+}
+
+class QuickRepliesTest {
+    @Test fun defaultsParse() = assertEquals(5, QuickReplies.parse(QuickReplies.DEFAULT).size)
+    @Test fun trimsBlanksAndDuplicates() =
+        assertEquals(listOf("Ok", "Later"), QuickReplies.parse("  Ok \n\n Later\nOk\n   "))
+    @Test fun capped() = assertEquals(QuickReplies.MAX, QuickReplies.parse((1..20).joinToString("\n") { "r$it" }).size)
+    @Test fun empty() = assertTrue(QuickReplies.parse(null).isEmpty())
+}
+
+class VaultTest {
+    private val plain = "{\"a\":\"+919800000001\",\"b\":\"hello\"}\n".repeat(50).toByteArray()
+    private fun pw(s: String = "correct horse") = s.toCharArray()
+
+    @Test fun roundTrip() {
+        val sealed = Vault.encrypt(plain, pw(), rounds = 10_000)
+        assertTrue(Vault.decrypt(sealed, pw()).contentEquals(plain))
+    }
+
+    @Test fun ciphertextIsNotPlaintext() {
+        val sealed = Vault.encrypt(plain, pw(), rounds = 10_000)
+        assertFalse(String(sealed, Charsets.ISO_8859_1).contains("hello"))
+    }
+
+    @Test(expected = Vault.BadFileException::class)
+    fun wrongPassword() { Vault.decrypt(Vault.encrypt(plain, pw(), rounds = 10_000), pw("wrong password")) }
+
+    @Test(expected = Vault.BadFileException::class)
+    fun tampered() {
+        val sealed = Vault.encrypt(plain, pw(), rounds = 10_000)
+        sealed[sealed.size - 5] = (sealed[sealed.size - 5].toInt() xor 1).toByte()
+        Vault.decrypt(sealed, pw())
+    }
+
+    @Test(expected = Vault.BadFileException::class)
+    fun tamperedHeader() {
+        val sealed = Vault.encrypt(plain, pw(), rounds = 10_000)
+        sealed[15] = (sealed[15].toInt() xor 1).toByte() // inside the salt: authenticated as header
+        Vault.decrypt(sealed, pw())
+    }
+
+    @Test(expected = Vault.BadFileException::class)
+    fun notABackup() { Vault.decrypt("just some text file, not a backup at all....".toByteArray(), pw()) }
+}

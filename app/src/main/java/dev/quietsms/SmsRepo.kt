@@ -667,29 +667,86 @@ object SmsRepo {
 
     fun backupFile(ctx: Context) = java.io.File(ctx.filesDir, "fresh-start-backup.jsonl")
 
-    /** Writes personal and kept-sender SMS (received and sent) as JSON lines. Returns the count. */
-    fun backupPersonal(ctx: Context, s: Settings, progress: (Int) -> Unit = {}): Int {
+    /** Writes personal and kept-sender SMS (received and sent) as JSON lines to [w]. Returns the count. */
+    fun writePersonal(ctx: Context, s: Settings, w: java.io.Writer, progress: (Int) -> Unit = {}): Int {
         val keptThreads = if (s.keptKeys.isEmpty()) emptyList() else conversations(ctx, s).filter { it.kept }.flatMap { it.threadIds }
         val where = "(NOT $BIZ" + (if (keptThreads.isEmpty()) "" else " OR ${Sms.THREAD_ID} IN (${keptThreads.joinToString(",")})") +
             ") AND ${Sms.TYPE} IN (${Sms.MESSAGE_TYPE_INBOX}, ${Sms.MESSAGE_TYPE_SENT})"
+        var n = 0
+        ctx.contentResolver.query(
+            URI, arrayOf(Sms.ADDRESS, Sms.BODY, Sms.DATE, Sms.DATE_SENT, Sms.TYPE, Sms.READ, Sms.SUBSCRIPTION_ID),
+            where, null, "${Sms.DATE} ASC"
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val o = org.json.JSONObject()
+                    .put("a", c.getString(0).orEmpty()).put("b", c.getString(1).orEmpty())
+                    .put("d", c.getLong(2)).put("ds", c.getLong(3)).put("t", c.getInt(4))
+                    .put("r", c.getInt(5)).put("s", c.getInt(6))
+                w.write(o.toString()); w.write("\n")
+                if (++n % 500 == 0) progress(n)
+            }
+        } ?: throw IllegalStateException("SMS store unavailable")
+        return n
+    }
+
+    /** One backup line → a row for the SMS store. Keeps the SIM only if it still exists. */
+    private fun rowFrom(o: org.json.JSONObject, activeSubs: Set<Int>) = ContentValues().apply {
+        put(Sms.ADDRESS, o.getString("a")); put(Sms.BODY, o.getString("b"))
+        put(Sms.DATE, o.getLong("d")); put(Sms.DATE_SENT, o.optLong("ds"))
+        put(Sms.TYPE, o.getInt("t")); put(Sms.READ, o.optInt("r", 1)); put(Sms.SEEN, 1)
+        val sub = o.optInt("s", -1)
+        if (sub >= 0 && (activeSubs.isEmpty() || sub in activeSubs)) put(Sms.SUBSCRIPTION_ID, sub)
+    }
+
+    /** Personal and kept-sender SMS as JSON lines in memory (for the encrypted backup). Returns bytes and count. */
+    fun personalJsonl(ctx: Context, s: Settings): Pair<ByteArray, Int> {
+        val out = java.io.ByteArrayOutputStream()
+        val w = out.bufferedWriter()
+        val n = writePersonal(ctx, s, w)
+        w.flush()
+        return out.toByteArray() to n
+    }
+
+    /**
+     * Adds backed-up messages that aren't already on the phone (same sender, time and direction).
+     * Safe to run twice. Returns (added, already there).
+     */
+    fun importJsonl(ctx: Context, data: ByteArray): Pair<Int, Int> {
+        if (!isDefault(ctx)) throw IllegalStateException("Not the default SMS app")
+        val activeSubs = Sims.active(ctx).map { it.subscriptionId }.toSet()
+        var added = 0
+        var skipped = 0
+        val chunk = ArrayList<ContentValues>(200)
+        fun flush() {
+            if (chunk.isEmpty()) return
+            added += ctx.contentResolver.bulkInsert(URI, chunk.toTypedArray())
+            chunk.clear()
+        }
+        data.inputStream().bufferedReader().useLines { lines ->
+            for (text in lines) {
+                if (text.isBlank()) continue
+                val o = org.json.JSONObject(text)
+                val exists = ctx.contentResolver.query(
+                    URI, arrayOf(Sms._ID), "${Sms.ADDRESS} = ? AND ${Sms.DATE} = ? AND ${Sms.TYPE} = ?",
+                    arrayOf(o.getString("a"), o.getLong("d").toString(), o.getInt("t").toString()), null
+                )?.use { it.count > 0 } ?: false
+                if (exists) { skipped++; continue }
+                chunk += rowFrom(o, activeSubs)
+                if (chunk.size == 200) flush()
+            }
+        }
+        flush()
+        cache = null
+        Diag.log("encrypted backup restored: $added added, $skipped already there")
+        return added to skipped
+    }
+
+    /** Writes personal and kept-sender SMS (received and sent) as JSON lines for Fresh start. Returns the count. */
+    fun backupPersonal(ctx: Context, s: Settings, progress: (Int) -> Unit = {}): Int {
         val tmp = java.io.File(ctx.filesDir, "fresh-start-backup.tmp")
         var n = 0
         Diag.timed("backup personal") {
-            tmp.bufferedWriter().use { w ->
-                ctx.contentResolver.query(
-                    URI, arrayOf(Sms.ADDRESS, Sms.BODY, Sms.DATE, Sms.DATE_SENT, Sms.TYPE, Sms.READ, Sms.SUBSCRIPTION_ID),
-                    where, null, "${Sms.DATE} ASC"
-                )?.use { c ->
-                    while (c.moveToNext()) {
-                        val o = org.json.JSONObject()
-                            .put("a", c.getString(0).orEmpty()).put("b", c.getString(1).orEmpty())
-                            .put("d", c.getLong(2)).put("ds", c.getLong(3)).put("t", c.getInt(4))
-                            .put("r", c.getInt(5)).put("s", c.getInt(6))
-                        w.write(o.toString()); w.write("\n")
-                        if (++n % 500 == 0) progress(n)
-                    }
-                } ?: throw IllegalStateException("SMS store unavailable")
-            }
+            tmp.bufferedWriter().use { w -> n = writePersonal(ctx, s, w, progress) }
         }
         // Only replace a previous backup once the new one is complete.
         if (!tmp.renameTo(backupFile(ctx))) { backupFile(ctx).delete(); tmp.renameTo(backupFile(ctx)) }
@@ -724,14 +781,7 @@ object SmsRepo {
                 line++
                 if (line <= s.restoredUpTo) continue
                 if (cancelled()) break
-                val o = org.json.JSONObject(text)
-                chunk += ContentValues().apply {
-                    put(Sms.ADDRESS, o.getString("a")); put(Sms.BODY, o.getString("b"))
-                    put(Sms.DATE, o.getLong("d")); put(Sms.DATE_SENT, o.getLong("ds"))
-                    put(Sms.TYPE, o.getInt("t")); put(Sms.READ, o.getInt("r")); put(Sms.SEEN, 1)
-                    val sub = o.getInt("s")
-                    if (sub >= 0 && (activeSubs.isEmpty() || sub in activeSubs)) put(Sms.SUBSCRIPTION_ID, sub)
-                }
+                chunk += rowFrom(org.json.JSONObject(text), activeSubs)
                 if (chunk.size == 200) flush()
             }
         }
@@ -767,21 +817,41 @@ object SmsRepo {
         return out
     }
 
-    /** Most recent OTP received within [withinMs]: (code, sender address). */
-    fun latestOtp(ctx: Context, withinMs: Long): Pair<String, String>? {
+
+    class OtpHit(val code: String, val address: String, val date: Long, val id: Long)
+
+    /** Newest received message with a code, within [withinMs]. */
+    fun latestOtpHit(ctx: Context, withinMs: Long): OtpHit? {
         ctx.contentResolver.query(
-            URI, arrayOf(Sms.ADDRESS, Sms.BODY),
+            URI, arrayOf(Sms.ADDRESS, Sms.BODY, Sms.DATE, Sms._ID),
             "${Sms.DATE} > ? AND ${Sms.TYPE} = ${Sms.MESSAGE_TYPE_INBOX}",
             arrayOf((System.currentTimeMillis() - withinMs).toString()), "${Sms.DATE} DESC"
         )?.use { c ->
             var scanned = 0
             while (scanned++ < 20 && c.moveToNext()) {
                 val code = Otp.find(c.getString(1)) ?: continue
-                return code to c.getString(0).orEmpty()
+                return OtpHit(code, c.getString(0).orEmpty(), c.getLong(2), c.getLong(3))
             }
         }
         return null
     }
+
+    fun latestOtp(ctx: Context, withinMs: Long): Pair<String, String>? =
+        latestOtpHit(ctx, withinMs)?.let { it.code to it.address }
+
+    /** Id of the newest received message in these threads (the one an inbox row shows), or null. */
+    fun latestIncomingId(ctx: Context, threadIds: Collection<Long>): Long? {
+        if (threadIds.isEmpty()) return null
+        return ctx.contentResolver.query(
+            URI, arrayOf(Sms._ID), "${inThreads(threadIds.toLongArray())} AND ${Sms.TYPE} = ${Sms.MESSAGE_TYPE_INBOX}",
+            null, "${Sms.DATE} DESC"
+        )?.use { if (it.moveToFirst()) it.getLong(0) else null }
+    }
+
+    /** Sender and text of one SMS, or null if it's gone. */
+    fun messageById(ctx: Context, id: Long): Pair<String, String>? =
+        ctx.contentResolver.query(URI, arrayOf(Sms.ADDRESS, Sms.BODY), "${Sms._ID} = ?", arrayOf(id.toString()), null)
+            ?.use { if (it.moveToFirst()) it.getString(0).orEmpty() to it.getString(1).orEmpty() else null }
 
     /** Writes messages as tab-separated text. [keys] = only these sender keys; null = everything. */
     fun export(ctx: Context, out: OutputStream, keys: Set<String>?): Int {

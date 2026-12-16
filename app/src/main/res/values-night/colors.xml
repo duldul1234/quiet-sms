@@ -11,4 +11,6 @@
     <color name="chip_stroke">#44FFFFFF</color>
     <color name="container">#0842A0</color>
     <color name="on_container">#D3E3FD</color>
+    <color name="warn">#F2B8B5</color>
+    <color name="warn_bg">#3A1F1E</color>
 </resources>

@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.net.Uri
 import android.provider.Telephony
+import android.text.InputType
 import android.view.ActionMode
 import android.view.Gravity
 import android.view.Menu
@@ -24,12 +25,17 @@ import android.view.WindowManager
 import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ProgressBar
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : BaseActivity() {
@@ -50,7 +56,11 @@ class MainActivity : BaseActivity() {
             handler.postDelayed(reload, if (OvernightDeleteService.running) 30_000L else 600L)
         }
     }
-    private val chipIds = intArrayOf(R.id.filter_all, R.id.filter_personal, R.id.filter_otp, R.id.filter_business, R.id.filter_spam)
+    // Index = saved filter number (order matters; the screen order is set in the layout).
+    private val chipIds = intArrayOf(
+        R.id.filter_all, R.id.filter_personal, R.id.filter_otp, R.id.filter_business, R.id.filter_spam,
+        R.id.filter_txn, R.id.filter_delivery, R.id.filter_offers,
+    )
     private var cleanupCheckRunning = false
     @Volatile private var deleting = false
     private var loadRunning = false
@@ -108,6 +118,8 @@ class MainActivity : BaseActivity() {
         contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
         load()
         if (settings.backupCount > 0) offerRestore() else maybeOfferInitialCleanup()
+        // Catch up on "delete after copying" if its alarm was lost (e.g. after a restart).
+        SmsRepo.io.execute { try { OtpAutoDelete.runDue(this) } catch (e: Exception) { Diag.error("otp auto-delete", e) } }
     }
 
     override fun onPause() {
@@ -192,6 +204,10 @@ class MainActivity : BaseActivity() {
                 1 -> clean.filter { !Sender.isBusiness(it.address) }
                 2 -> clean.filter { Otp.find(it.snippet) != null }
                 3 -> clean.filter { Sender.isBusiness(it.address) }
+                // Smart tabs: sorted by what the latest message says.
+                5 -> clean.filter { Topics.of(it.address, it.snippet) == Topic.TRANSACTION }
+                6 -> clean.filter { Topics.of(it.address, it.snippet) == Topic.DELIVERY }
+                7 -> clean.filter { Topics.of(it.address, it.snippet) == Topic.OFFER }
                 else -> clean
             }
         }
@@ -201,6 +217,9 @@ class MainActivity : BaseActivity() {
             filter == 2 -> "No conversations whose latest message is an OTP"
             filter == 3 -> "No business messages"
             filter == 4 -> "No suspected spam or blocked senders"
+            filter == 5 -> "No transaction alerts"
+            filter == 6 -> "No delivery updates"
+            filter == 7 -> "No offers"
             else -> "No messages"
         }
         adapter.set(shown)
@@ -712,6 +731,7 @@ class MainActivity : BaseActivity() {
         menu.add(0, 15, 0, "Fresh start (fast cleanup)…")
         menu.add(0, 11, 0, "Apply cleanup rules now")
         menu.add(0, 12, 0, "Delete all from muted senders")
+        menu.add(0, 17, 0, "Encrypted backup…")
         menu.add(0, 13, 0, "Export to file")
         menu.add(0, 14, 0, "Settings")
         return true
@@ -726,6 +746,7 @@ class MainActivity : BaseActivity() {
             12 -> planThenConfirm("Delete all from muted senders", planner = { SmsRepo.planSilenced(this, settings) },
                 overnightJob = SmsRepo.JOB_SILENCED)
             13 -> startExport()
+            17 -> vaultMenu()
             14 -> startActivity(Intent(this, SettingsActivity::class.java))
             else -> return super.onOptionsItemSelected(item)
         }
@@ -751,6 +772,125 @@ class MainActivity : BaseActivity() {
                     REQ_EXPORT
                 )
             }
+            .show()
+    }
+
+    // ---- encrypted backup (password-protected file; nothing stored about the password) ----
+
+    private fun vaultMenu() {
+        AlertDialog.Builder(this)
+            .setTitle("Encrypted backup")
+            .setItems(arrayOf("Create encrypted backup", "Restore from encrypted backup")) { _, which ->
+                if (which == 0) {
+                    startActivityForResult(
+                        Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("application/octet-stream")
+                            .putExtra(Intent.EXTRA_TITLE, "quiet-sms-${SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())}.qsms"),
+                        REQ_VAULT_SAVE
+                    )
+                } else {
+                    if (!requireDefault()) return@setItems
+                    startActivityForResult(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),
+                        REQ_VAULT_OPEN
+                    )
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun passwordField(hint: String) = EditText(this).apply {
+        this.hint = hint
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+    }
+
+    /** Ask for a new password (twice), then encrypt personal + kept messages into [uri]. */
+    private fun createVault(uri: Uri) {
+        val p1 = passwordField("Password (at least ${Vault.MIN_PASSWORD} characters)")
+        val p2 = passwordField("Repeat password")
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad(), pad() / 2, pad(), 0)
+            addView(p1); addView(p2)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Set a backup password")
+            .setMessage("Backs up personal chats and kept senders. Without this password the file can't be opened, and there's no way to recover it.")
+            .setView(box)
+            .setPositiveButton("Encrypt", null)
+            .setNegativeButton("Cancel") { _, _ -> discardDocument(uri) }
+            .show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val a = p1.text.toString()
+            when {
+                a.length < Vault.MIN_PASSWORD -> { p1.error = "At least ${Vault.MIN_PASSWORD} characters"; return@setOnClickListener }
+                a != p2.text.toString() -> { p2.error = "Passwords don't match"; return@setOnClickListener }
+            }
+            val pw = a.toCharArray()
+            p1.text.clear(); p2.text.clear()
+            dialog.dismiss()
+            toast("Encrypting…")
+            Thread {
+                val n = try {
+                    val (plain, count) = SmsRepo.personalJsonl(this, settings)
+                    val sealed = Vault.encrypt(plain, pw)
+                    plain.fill(0)
+                    contentResolver.openOutputStream(uri, "wt")?.use { it.write(sealed) } ?: throw IllegalStateException("Can't write file")
+                    count
+                } catch (e: Exception) { Diag.error("encrypted backup", e); -1 } finally { pw.fill('\u0000') }
+                Diag.log("encrypted backup: ${if (n >= 0) "$n messages" else "failed"}")
+                runOnUiThread {
+                    toast(if (n >= 0) "Encrypted backup saved: $n messages" else "Backup failed. Settings → Diagnostics has details.")
+                }
+            }.start()
+        }
+    }
+
+    /** A cancelled "save" leaves an empty file behind; remove it. */
+    private fun discardDocument(uri: Uri) {
+        try { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) } catch (e: Exception) { /* not deletable */ }
+    }
+
+    /** Ask for the password, decrypt [uri] and add any messages not already on the phone. */
+    private fun restoreVault(uri: Uri) {
+        val p = passwordField("Backup password")
+        val box = FrameLayout(this).apply { setPadding(pad(), pad() / 2, pad(), 0); addView(p) }
+        AlertDialog.Builder(this)
+            .setTitle("Restore encrypted backup")
+            .setMessage("Messages already on the phone are skipped, so restoring twice is safe.")
+            .setView(box)
+            .setPositiveButton("Restore") { _, _ ->
+                val pw = p.text.toString().toCharArray()
+                p.text.clear()
+                toast("Decrypting…")
+                Thread {
+                    val result: String = try {
+                        // Capped read: a huge or wrong file fails fast instead of exhausting memory.
+                        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                if (out.size() > 100 * 1024 * 1024) throw Vault.BadFileException("File is too large to be a Quiet SMS backup")
+                            }
+                            out.toByteArray()
+                        } ?: throw IllegalStateException("Can't read file")
+                        val plain = Vault.decrypt(bytes, pw)
+                        val (added, skipped) = SmsRepo.importJsonl(this, plain)
+                        plain.fill(0)
+                        "Restored $added messages ($skipped were already on the phone)"
+                    } catch (e: Vault.BadFileException) {
+                        e.message ?: "Couldn't open the backup"
+                    } catch (e: Exception) {
+                        Diag.error("encrypted restore", e); "Restore failed. Settings → Diagnostics has details."
+                    } finally { pw.fill('\u0000') }
+                    runOnUiThread { toast(result); load() }
+                }.start()
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -780,6 +920,8 @@ class MainActivity : BaseActivity() {
                 }.start()
                 return
             }
+            REQ_VAULT_SAVE -> { data?.data?.let { if (resultCode == RESULT_OK) createVault(it) }; return }
+            REQ_VAULT_OPEN -> { data?.data?.let { if (resultCode == RESULT_OK) restoreVault(it) }; return }
             REQ_EXPORT -> {
                 val uri = data?.data
                 if (resultCode == RESULT_OK && uri != null) {
@@ -820,11 +962,19 @@ class MainActivity : BaseActivity() {
             if (code != null) {
                 h.otp.text = "Copy $code"
                 h.otp.contentDescription = "Copy code"
-                h.otp.setOnClickListener { Clip.copy(this@MainActivity, code, sensitive = true) }
+                h.otp.setOnClickListener {
+                    Clip.copy(this@MainActivity, code, sensitive = true)
+                    // "Delete after copying" needs the message id; the row only has the thread.
+                    if (settings.deleteCopiedOtp) {
+                        val threads = c.threadIds.toList()
+                        SmsRepo.reader.execute { OtpAutoDelete.copied(this@MainActivity, SmsRepo.latestIncomingId(this@MainActivity, threads)) }
+                    }
+                }
             } else h.otp.setOnClickListener(null)
             h.date.text = Fmt.date(this@MainActivity, c.date)
             // Read mute/keep/block live from settings so toggles show immediately, even on a cached list.
-            h.muted.text = (if (settings.isBlocked(c.address)) "🚫" else "") +
+            h.muted.text = (if (Scam.warning(c.address, c.snippet, c.known) != null) "⚠️" else "") +
+                (if (settings.isBlocked(c.address)) "🚫" else "") +
                 (if (settings.isKept(c.address)) "🔒" else "") + (if (settings.isSilenced(c.address, c.known)) "🔕" else "")
             h.unreadDot.visibility = if (unread) View.VISIBLE else View.GONE
             return v
@@ -846,5 +996,7 @@ class MainActivity : BaseActivity() {
         private const val REQ_NOTIF = 2
         private const val REQ_EXPORT = 3
         private const val REQ_BACKUP_COPY = 4
+        private const val REQ_VAULT_SAVE = 5
+        private const val REQ_VAULT_OPEN = 6
     }
 }

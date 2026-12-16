@@ -138,6 +138,93 @@ object Alerts {
         !spam && ((otp && notifyOtp) || forced || !silenced)
 }
 
+/**
+ * Scam shield: a short warning for messages that look like common SMS scams. Advisory only (nothing is
+ * deleted or blocked). Registered business sender IDs are hard to spoof, so most checks apply to phone
+ * numbers that aren't saved contacts.
+ */
+object Scam {
+    private val link = Regex(
+        "(https?://|www\\.|\\b[a-z0-9-]+\\.(ly|gd|me|io|xyz|top|link|click|info|online|site|in|com)/)",
+        RegexOption.IGNORE_CASE
+    )
+    private val apk = Regex("\\.apk\\b", RegexOption.IGNORE_CASE)
+    // "share / send / tell … OTP / code / PIN" within a few words.
+    private val asksForCode = Regex(
+        "\\b(share|send|tell|forward|give|read out|provide)\\b[^.\\n]{0,30}\\b(otp|code|pin|cvv|password)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val pressure = listOf(
+        "kyc", "blocked", "suspended", "deactivat", "disconnect", "expire", "expiring", "verify now",
+        "verify immediately", "update your pan", "pan card", "refund", "reward point", "you have won", "you won",
+        "lottery", "prize", "urgent", "immediately", "last date", "final notice", "electricity", "customs",
+        "on hold", "income tax", "penalty", "arrest",
+    )
+
+    // "Do not share", "never send", "don't tell": the usual safe OTP wording, not a request.
+    private val negation = Regex("(\\bnot|\\bnever|n't|\\bdont)\\s*$", RegexOption.IGNORE_CASE)
+    private fun negated(body: String, at: Int) = negation.containsMatchIn(body.substring(maxOf(0, at - 12), at))
+
+    const val INSTALL ="Possible scam: links that install apps (.apk) are a common way to take over bank accounts. Don't install it."
+    const val ASKS_CODE = "Possible scam: a number you haven't saved is asking for a code. Never share OTPs, PINs or CVVs."
+    const val LINK_PRESSURE = "Possible scam: a link plus pressure (KYC, blocked, expiring, refund). Don't tap it; check in the official app instead."
+
+    /** [known]: saved contact (never warned), false/null = not known. Returns a warning or null. */
+    fun warning(address: String?, body: String?, known: Boolean?): String? {
+        if (body.isNullOrBlank() || known == true) return null
+        if (apk.containsMatchIn(body)) return INSTALL
+        if (Sender.isBusiness(address)) return null
+        if (asksForCode.findAll(body).any { !negated(body, it.range.first) }) return ASKS_CODE
+        val lower = body.lowercase()
+        if (link.containsMatchIn(body) && pressure.any { it in lower }) return LINK_PRESSURE
+        return null
+    }
+}
+
+/** What a business message is about, for the Transactions / Deliveries / Offers tabs. */
+enum class Topic { OTP, TRANSACTION, DELIVERY, OFFER, OTHER }
+
+object Topics {
+    private val amount = Regex("(₹|\\b(rs|inr)\\.?)\\s?[0-9]", RegexOption.IGNORE_CASE)
+    private val moneyMoved = Regex(
+        "\\b(debited|credited|spent|withdrawn|withdrawal|transferred|received|paid|sent|refunded|reversed|" +
+            "txn|transaction|purchase|avl bal|available balance|a/c|acct|upi|neft|imps|rtgs|emi|payment)\\b",
+        RegexOption.IGNORE_CASE
+    )
+    private val delivery = Regex(
+        "\\b(out for delivery|delivered|shipped|dispatched|in transit|courier|awb|tracking (id|no|number)|" +
+            "track (your )?(order|package|parcel|shipment)|picked up|parcel|shipment|arriving (today|tomorrow|by)|" +
+            "order (#|no|id|number))",
+        RegexOption.IGNORE_CASE
+    )
+    private val offer = Regex(
+        "(\\b(offer|discount|cashback|sale|deal|deals|coupon|promo|voucher|hurry|shop now|buy now|use code|" +
+            "limited time|t&c|tnc|upto|flat)\\b|\\d+\\s?% off|\\bfree\\b)",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** Topic of a message. Personal numbers are always OTHER (except OTP); OTP wins over everything. */
+    fun of(address: String?, body: String?): Topic {
+        val b = body.orEmpty()
+        if (Otp.find(b) != null) return Topic.OTP
+        if (!Sender.isBusiness(address)) return Topic.OTHER
+        if (amount.containsMatchIn(b) && moneyMoved.containsMatchIn(b) && !offer.containsMatchIn(b)) return Topic.TRANSACTION
+        if (delivery.containsMatchIn(b)) return Topic.DELIVERY
+        if (offer.containsMatchIn(b) || Sender.category(address) == 'P') return Topic.OFFER
+        if (amount.containsMatchIn(b) && moneyMoved.containsMatchIn(b)) return Topic.TRANSACTION
+        return Topic.OTHER
+    }
+}
+
+/** Saved replies: one per line in Settings. */
+object QuickReplies {
+    const val DEFAULT = "On my way\nCall you back soon\nOk 👍\nThanks!\nCan't talk now, will text later"
+    const val MAX = 8
+
+    fun parse(text: String?): List<String> =
+        text.orEmpty().split('\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(MAX)
+}
+
 /** User settings, per-sender overrides, keyword rules and cleanup stats. */
 class Settings(ctx: Context) {
     private val p: SharedPreferences = ctx.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -164,6 +251,8 @@ class Settings(ctx: Context) {
     var notifyOtp by bool("notify_otp", true)
     var autoCopyOtp by bool("auto_copy_otp", true)
     var hideOnLockScreen by bool("hide_on_lock", true)
+    var deleteCopiedOtp by bool("delete_copied_otp", false) // delete an OTP message 10 min after its code is copied
+    var quickReplies by str("quick_replies", QuickReplies.DEFAULT)
 
     // Rules (comma-separated, case-insensitive)
     var notifyWords by str("notify_words", "")

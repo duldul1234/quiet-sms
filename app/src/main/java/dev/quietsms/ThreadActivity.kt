@@ -13,6 +13,8 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Telephony
 import android.provider.Telephony.Sms
+import android.text.Editable
+import android.text.TextWatcher
 import android.telephony.SubscriptionInfo
 import android.view.ContextMenu
 import android.view.Gravity
@@ -84,7 +86,8 @@ class ThreadActivity : BaseActivity() {
             SmsRepo.chat.execute {
                 val name = Contacts.label(this, address)
                 known = Contacts.isKnown(this, address)
-                runOnUiThread { title = name; invalidateOptionsMenu() }
+                // Re-render so scam warnings reflect whether this is a saved contact.
+                runOnUiThread { title = name; invalidateOptionsMenu(); adapter.notifyDataSetChanged() }
             }
         }
 
@@ -95,6 +98,8 @@ class ThreadActivity : BaseActivity() {
         registerForContextMenu(list)
         // Replying is the usual next step for a person: put the cursor in the message box (keyboard opens on tap).
         if (!business && address.isNotEmpty()) input.requestFocus()
+
+        if (!business) setupQuickReplies()
 
         subs = Sims.active(this)
         simButton.visibility = if (subs.size > 1 && !business) View.VISIBLE else View.GONE
@@ -153,6 +158,38 @@ class ThreadActivity : BaseActivity() {
                 if (msgs.isNotEmpty()) list.setSelection(msgs.size - 1)
             }
         }
+    }
+
+    /** Saved replies above the message box: tap one to put it in the box, then edit or send. Hidden while typing. */
+    private fun setupQuickReplies() {
+        val replies = QuickReplies.parse(settings.quickReplies)
+        if (replies.isEmpty()) return
+        val scroll = findViewById<View>(R.id.quick_scroll)
+        val row = findViewById<LinearLayout>(R.id.quick_replies)
+        val dp = resources.displayMetrics.density
+        for (r in replies) {
+            row.addView(TextView(this).apply {
+                text = r
+                textSize = 14f
+                setBackgroundResource(R.drawable.chip_bg)
+                setPadding((14 * dp).toInt(), (6 * dp).toInt(), (14 * dp).toInt(), (6 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = (8 * dp).toInt() }
+                setOnClickListener {
+                    input.setText(r)
+                    input.setSelection(input.text.length)
+                    input.requestFocus()
+                }
+            })
+        }
+        val sync = { scroll.visibility = if (input.text.isNullOrEmpty()) View.VISIBLE else View.GONE }
+        sync()
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) = sync()
+        })
     }
 
     /** Suggests contacts by name or number as you type in "To:". Matching runs off the main thread. */
@@ -217,7 +254,7 @@ class ThreadActivity : BaseActivity() {
         val m = adapter.getItem((item.menuInfo as AdapterView.AdapterContextMenuInfo).position)
         when (item.itemId) {
             1 -> Clip.copy(this, m.body, sensitive = false)
-            2 -> Otp.find(m.body)?.let { Clip.copy(this, it, sensitive = true) }
+            2 -> Otp.find(m.body)?.let { Clip.copy(this, it, sensitive = true); OtpAutoDelete.copied(this, m.id) }
             3 -> if (SmsRepo.isDefault(this)) SmsRepo.io.execute { SmsRepo.deleteMessage(this, m.id) }
                  else toast("Set Quiet SMS as the default SMS app first")
         }
@@ -332,9 +369,17 @@ class ThreadActivity : BaseActivity() {
             if (code != null) {
                 chip.text = "Copy $code"
                 chip.contentDescription = "Copy code"
-                chip.setOnClickListener { Clip.copy(this@ThreadActivity, code, sensitive = true) }
+                chip.setOnClickListener {
+                    Clip.copy(this@ThreadActivity, code, sensitive = true)
+                    OtpAutoDelete.copied(this@ThreadActivity, m.id)
+                }
             } else chip.setOnClickListener(null)
-            val sim = if (subs.size > 1) Sims.label(subs, m.subId)?.let { "  ·  $it" } ?: "" else ""
+            // Scam shield: advisory note under a suspicious incoming message.
+            val scam = v.findViewById<TextView>(R.id.scam)
+            val warn = if (incoming) Scam.warning(address, m.body, known) else null
+            scam.visibility = if (warn != null) View.VISIBLE else View.GONE
+            if (warn != null) scam.text = "⚠ $warn"
+            val sim =if (subs.size > 1) Sims.label(subs, m.subId)?.let { "  ·  $it" } ?: "" else ""
             val status = when (m.type) {
                 Sms.MESSAGE_TYPE_FAILED -> "  ·  Failed"
                 Sms.MESSAGE_TYPE_OUTBOX, Sms.MESSAGE_TYPE_QUEUED -> "  ·  Sending…"
