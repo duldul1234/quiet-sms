@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android Auto: Quiet SMS's own notifications are shown in the car, and because it is the default SMS app
+     ("sms"), Android Auto's built-in SMS reader stays off. So the car follows Quiet SMS's mute/OTP/spam rules. -->
+<automotiveApp>
+    <uses name="notification" />
+    <uses name="sms" />
+</automotiveApp>

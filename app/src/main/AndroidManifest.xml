@@ -30,6 +30,11 @@
         android:label="@string/app_name"
         android:theme="@style/AppTheme">
 
+        <!-- Android Auto: use Quiet SMS's notifications (and its mute rules) instead of Auto's built-in SMS reader. -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true">

@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.Person
 import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -16,6 +17,7 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.PersistableBundle
 import android.widget.Toast
 
@@ -62,7 +64,8 @@ object Notifier {
             .setSmallIcon(R.drawable.ic_stat_msg)
             .setContentTitle(if (otp != null) "$otp  ·  $name" else name)
             .setContentText(body)
-            .setStyle(Notification.BigTextStyle().bigText(body))
+            // Conversation style: Android Auto only shows messaging notifications built this way.
+            .setStyle(messaging(name, address, body))
             .setContentIntent(open)
             .setAutoCancel(true)
             .setCategory(Notification.CATEGORY_MESSAGE)
@@ -77,7 +80,8 @@ object Notifier {
             b.setTimeoutAfter(15 * 60_000L) // OTPs are useless after a few minutes
         } else {
             if (!Sender.isBusiness(address)) b.addAction(replyAction(ctx, id, address, settings))
-            b.addAction(action(ctx, id, "Mark read", NotificationActionReceiver.MARK_READ, address, null, null))
+            b.addAction(action(ctx, id, "Mark read", NotificationActionReceiver.MARK_READ, address, null, null,
+                semantic = Notification.Action.SEMANTIC_ACTION_MARK_AS_READ))
             b.addAction(action(ctx, id, "Mute sender", NotificationActionReceiver.MUTE, address, null, null))
         }
         if (settings.hideOnLockScreen) {
@@ -92,7 +96,38 @@ object Notifier {
         ctx.getSystemService(NotificationManager::class.java).notify(id, b.build())
     }
 
-    private fun action(ctx: Context, nid: Int, label: String, act: String, address: String, code: String?, uri: Uri?): Notification.Action {
+    /** One-message conversation: the sender as a Person (Android Auto shows the name and reads the text aloud). */
+    private fun messaging(name: String, address: String, body: String): Notification.Style {
+        val now = System.currentTimeMillis()
+        return if (Build.VERSION.SDK_INT >= 28) {
+            val me = Person.Builder().setName("You").build()
+            val sender = Person.Builder().setName(name).setKey(Sender.key(address)).build()
+            Notification.MessagingStyle(me)
+                .setGroupConversation(false)
+                .addMessage(Notification.MessagingStyle.Message(body, now, sender))
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.MessagingStyle("You").addMessage(body, now, name)
+        }
+    }
+
+    /**
+     * Marks Reply / Mark read so Android Auto can run them in the background from the car.
+     * Auto reads actions through androidx NotificationCompat, which takes "shows UI" and the
+     * semantic action from these extras (and the platform semantic action on Android 9+).
+     */
+    private fun forCar(b: Notification.Action.Builder, semantic: Int): Notification.Action.Builder {
+        if (Build.VERSION.SDK_INT >= 28) b.setSemanticAction(semantic)
+        return b.addExtras(Bundle().apply {
+            putBoolean("android.support.action.showsUserInterface", false)
+            putInt("android.support.action.semanticAction", semantic)
+        })
+    }
+
+    private fun action(
+        ctx: Context, nid: Int, label: String, act: String, address: String, code: String?, uri: Uri?,
+        semantic: Int = Notification.Action.SEMANTIC_ACTION_NONE,
+    ): Notification.Action {
         val i = Intent(ctx, NotificationActionReceiver::class.java)
             .setAction(act)
             .putExtra("address", address)
@@ -102,7 +137,9 @@ object Notifier {
         // Distinct request code per button (actions already differ; this keeps them independent regardless).
         val reqCode = nid * 31 + act.hashCode()
         val pi = PendingIntent.getBroadcast(ctx, reqCode, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        return Notification.Action.Builder(null as Icon?, label, pi).build()
+        val b = Notification.Action.Builder(null as Icon?, label, pi)
+        if (semantic != Notification.Action.SEMANTIC_ACTION_NONE) forCar(b, semantic)
+        return b.build()
     }
 
     const val REPLY_KEY = "reply_text"
@@ -120,7 +157,10 @@ object Notifier {
         val input = RemoteInput.Builder(REPLY_KEY).setLabel("Reply")
             .apply { if (choices.isNotEmpty()) setChoices(choices.toTypedArray<CharSequence>()) }
             .build()
-        return Notification.Action.Builder(null as Icon?, "Reply", pi).addRemoteInput(input).build()
+        return forCar(
+            Notification.Action.Builder(null as Icon?, "Reply", pi).addRemoteInput(input),
+            Notification.Action.SEMANTIC_ACTION_REPLY
+        ).build()
     }
 
     fun cancel(ctx: Context, address: String?) =
