@@ -28,9 +28,10 @@ A small Android SMS app for inboxes full of bank alerts, OTPs and promos. Busine
 
 ### Inbox and chats
 - **Tabs:** All, Personal, OTP, Transactions, Deliveries, Offers, Business and Spam. Transactions, Deliveries and Offers sort business messages by what the latest one says.
-- **Contact names** for saved numbers, full chat history, and replies from the app or the notification.
+- **Unread at a glance:** unread chats show an accent-coloured time, a darker preview and a dot. Muted, kept, blocked and possible-scam chats get small line icons.
+- **Contact names** for saved numbers (in the inbox and in search results), full chat history, and replies from the app or the notification.
 - **Quick replies** above the message box and as one-tap choices on notification replies. You can edit them in Settings.
-- **Scam shield:** a warning under suspicious messages, a ⚠️ in the inbox and "Possible scam" on the notification. It flags:
+- **Scam shield:** a warning under suspicious messages, a warning icon in the inbox and "Possible scam" on the notification. It flags:
   - `.apk` links;
   - unsaved numbers asking for an OTP, PIN or CVV;
   - links combined with pressure words such as KYC, blocked or refund.
@@ -39,7 +40,8 @@ A small Android SMS app for inboxes full of bank alerts, OTPs and promos. Busine
 - **Spam:**
   - **Detection:** a phrase list, plus links from unknown numbers (never OTPs or saved contacts).
   - **Handling:** suspected spam is stored silently in the Spam tab, or optionally discarded. Blocked senders are always discarded.
-- **Multi-select:** long-press, then Mute, Keep forever, Block or Delete. Search covers all messages.
+- **Multi-select:** long-press, then Mute, Keep forever, Block or Delete.
+- **Search** matches message text across all chats.
 - **Dual SIM:** SIM labels and a choice of sending SIM (optional permission).
 - **Android Auto:** the car shows only what Quiet SMS notifies, with Reply and Mark read. Business senders can't be replied to, so their alerts may not appear in the car.
 
