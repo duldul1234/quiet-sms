@@ -940,12 +940,13 @@ class MainActivity : BaseActivity() {
             val h = v.tag as Holder
             val c = items[position]
             val unread = c.unread > 0
-            val style = if (unread) Typeface.BOLD else Typeface.NORMAL
             Avatar.bind(h.avatar, c.key, c.displayName)
             h.title.text = c.displayName
-            h.title.setTypeface(null, style)
             h.snippet.text = c.snippet
-            h.snippet.setTypeface(null, style)
+            // Unread: the time turns the accent colour and the preview darkens. Read: both stay grey.
+            h.snippet.setTextColor(if (unread) h.primaryColors else h.secondaryColors)
+            if (unread) h.date.setTextColor(getColor(R.color.accent_text)) else h.date.setTextColor(h.secondaryColors)
+            h.date.typeface = if (unread) Holder.medium else Typeface.DEFAULT
             // Latest message has a code: one tap copies it without opening the chat.
             val code = Otp.find(c.snippet)
             h.otp.visibility = if (code != null) View.VISIBLE else View.GONE
@@ -963,22 +964,33 @@ class MainActivity : BaseActivity() {
             } else h.otp.setOnClickListener(null)
             h.date.text = Fmt.date(this@MainActivity, c.date)
             // Read mute/keep/block live from settings so toggles show immediately, even on a cached list.
-            h.muted.text = (if (Scam.warning(c.address, c.snippet, c.known) != null) "⚠️" else "") +
-                (if (settings.isBlocked(c.address)) "🚫" else "") +
-                (if (settings.isKept(c.address)) "🔒" else "") + (if (settings.isSilenced(c.address, c.known)) "🔕" else "")
-            h.unreadDot.visibility = if (unread) View.VISIBLE else View.GONE
+            h.scam.show(Scam.warning(c.address, c.snippet, c.known) != null)
+            h.blocked.show(settings.isBlocked(c.address))
+            h.kept.show(settings.isKept(c.address))
+            h.muted.show(settings.isSilenced(c.address, c.known))
             return v
         }
     }
+
+    private fun View.show(visible: Boolean) { visibility = if (visible) View.VISIBLE else View.GONE }
 
     private class Holder(v: View) {
         val avatar: TextView = v.findViewById(R.id.avatar)
         val title: TextView = v.findViewById(R.id.title)
         val snippet: TextView = v.findViewById(R.id.snippet)
         val date: TextView = v.findViewById(R.id.date)
-        val muted: TextView = v.findViewById(R.id.muted)
-        val unreadDot: View = v.findViewById(R.id.unread_dot)
         val otp: TextView = v.findViewById(R.id.otp_copy)
+        val scam: View = v.findViewById(R.id.icon_scam)
+        val blocked: View = v.findViewById(R.id.icon_blocked)
+        val kept: View = v.findViewById(R.id.icon_kept)
+        val muted: View = v.findViewById(R.id.icon_muted)
+        // Theme text colours as laid out, so read rows go back to exactly the same grey.
+        val primaryColors: android.content.res.ColorStateList = title.textColors
+        val secondaryColors: android.content.res.ColorStateList = snippet.textColors
+
+        companion object {
+            val medium: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        }
     }
 
     companion object {

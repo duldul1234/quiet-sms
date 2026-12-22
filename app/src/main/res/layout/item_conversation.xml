@@ -1,30 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Inbox row. Unread chats are shown by a coloured time and a darker preview (set in code); names are always
+     medium weight. Status icons (scam, blocked, kept, muted) sit at the end of the preview line. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="?android:attr/activatedBackgroundIndicator"
     android:gravity="center_vertical"
-    android:minHeight="76dp"
+    android:minHeight="74dp"
     android:orientation="horizontal"
     android:paddingStart="16dp"
-    android:paddingTop="10dp"
+    android:paddingTop="9dp"
     android:paddingEnd="16dp"
-    android:paddingBottom="10dp">
+    android:paddingBottom="9dp">
 
     <TextView
         android:id="@+id/avatar"
-        android:layout_width="44dp"
-        android:layout_height="44dp"
+        android:layout_width="50dp"
+        android:layout_height="50dp"
         android:background="@drawable/avatar_bg"
+        android:fontFamily="sans-serif-medium"
         android:gravity="center"
         android:textColor="#FFFFFFFF"
-        android:textSize="18sp"
-        android:textStyle="bold" />
+        android:textSize="19sp" />
 
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="16dp"
+        android:layout_marginStart="14dp"
         android:layout_weight="1"
         android:orientation="vertical">
 
@@ -40,22 +42,16 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
                 android:maxLines="1"
                 android:textColor="?android:attr/textColorPrimary"
-                android:textSize="16sp" />
-
-            <TextView
-                android:id="@+id/muted"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="4dp"
-                android:textSize="12sp" />
+                android:textSize="16.5sp" />
 
             <TextView
                 android:id="@+id/date"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
+                android:layout_marginStart="10dp"
                 android:textColor="?android:attr/textColorSecondary"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -63,8 +59,9 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_marginTop="3dp"
             android:gravity="center_vertical"
+            android:minHeight="24dp"
             android:orientation="horizontal">
 
             <TextView
@@ -73,9 +70,34 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:ellipsize="end"
-                android:maxLines="2"
+                android:maxLines="1"
                 android:textColor="?android:attr/textColorSecondary"
-                android:textSize="14sp" />
+                android:textSize="14.5sp" />
+
+            <ImageView
+                android:id="@+id/icon_scam"
+                style="@style/RowIcon"
+                android:contentDescription="Possible scam"
+                android:src="@drawable/ic_scam"
+                android:tint="@color/warn" />
+
+            <ImageView
+                android:id="@+id/icon_blocked"
+                style="@style/RowIcon"
+                android:contentDescription="Blocked"
+                android:src="@drawable/ic_blocked" />
+
+            <ImageView
+                android:id="@+id/icon_kept"
+                style="@style/RowIcon"
+                android:contentDescription="Kept"
+                android:src="@drawable/ic_kept" />
+
+            <ImageView
+                android:id="@+id/icon_muted"
+                style="@style/RowIcon"
+                android:contentDescription="Muted"
+                android:src="@drawable/ic_muted" />
 
             <!-- Tap to copy the OTP in the latest message. Not focusable, so the row stays clickable. -->
             <TextView
@@ -86,21 +108,13 @@
                 android:background="@drawable/otp_chip_bg"
                 android:clickable="true"
                 android:focusable="false"
+                android:fontFamily="sans-serif-medium"
                 android:paddingStart="12dp"
-                android:paddingTop="6dp"
+                android:paddingTop="5dp"
                 android:paddingEnd="12dp"
-                android:paddingBottom="6dp"
+                android:paddingBottom="5dp"
                 android:textColor="@color/on_container"
                 android:textSize="13sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
-
-            <View
-                android:id="@+id/unread_dot"
-                android:layout_width="10dp"
-                android:layout_height="10dp"
-                android:layout_marginStart="12dp"
-                android:background="@drawable/unread_dot"
                 android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>

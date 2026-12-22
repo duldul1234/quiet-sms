@@ -82,10 +82,8 @@ class SearchActivity : BaseActivity() {
             val h = items[position]
             Avatar.bind(v.findViewById(R.id.avatar), Sender.key(h.address), Sender.display(h.address))
             v.findViewById<TextView>(R.id.title).text = Sender.display(h.address)
-            v.findViewById<TextView>(R.id.snippet).text = h.body
+            v.findViewById<TextView>(R.id.snippet).apply { text = h.body; maxLines = 2 } // show more of the match
             v.findViewById<TextView>(R.id.date).text = Fmt.date(this@SearchActivity, h.date)
-            v.findViewById<TextView>(R.id.muted).text = ""
-            v.findViewById<View>(R.id.unread_dot).visibility = View.GONE
             return v
         }
     }
