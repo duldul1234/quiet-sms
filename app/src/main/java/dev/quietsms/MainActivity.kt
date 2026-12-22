@@ -2,7 +2,6 @@
 
 import android.Manifest
 import android.app.AlertDialog
-import android.app.role.RoleManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
@@ -24,7 +23,6 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.AbsListView
 import android.widget.BaseAdapter
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -40,7 +38,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : BaseActivity() {
     private lateinit var list: ListView
-    private lateinit var banner: Button
     private lateinit var empty: TextView
     private var all: List<Conversation> = emptyList()
     private var loaded = false
@@ -70,11 +67,11 @@ class MainActivity : BaseActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (SetupActivity.needed(this)) { openSetup(); return }
         setContentView(R.layout.activity_main)
         setupChrome(R.id.list, R.id.fab_holder)
         title = "Messages"
         list = findViewById(R.id.list)
-        banner = findViewById(R.id.banner)
         empty = findViewById(R.id.empty)
         list.emptyView = empty
         list.adapter = adapter
@@ -91,7 +88,6 @@ class MainActivity : BaseActivity() {
 
         findViewById<View>(R.id.search_pill).setOnClickListener { startActivity(Intent(this, SearchActivity::class.java)) }
         findViewById<View>(R.id.fab).setOnClickListener { startActivity(Intent(this, ThreadActivity::class.java)) }
-        banner.setOnClickListener { requestDefaultRole() }
         Notifier.ensureChannels(this)
         OvernightDeleteService.ensureChannel(this)
         CleanupJob.schedule(this)
@@ -114,7 +110,7 @@ class MainActivity : BaseActivity() {
 
     override fun onResume() {
         super.onResume()
-        refreshBanner()
+        if (SetupActivity.needed(this)) { openSetup(); return }
         contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
         load()
         if (settings.backupCount > 0) offerRestore() else maybeOfferInitialCleanup()
@@ -128,8 +124,10 @@ class MainActivity : BaseActivity() {
         handler.removeCallbacks(reload)
     }
 
-    private fun refreshBanner() {
-        banner.visibility = if (SmsRepo.isDefault(this)) View.GONE else View.VISIBLE
+    /** Not the default SMS app (never set, or another app took over): show the full-screen setup instead. */
+    private fun openSetup() {
+        startActivity(Intent(this, SetupActivity::class.java))
+        finish()
     }
 
     private fun load() {
@@ -231,13 +229,6 @@ class MainActivity : BaseActivity() {
             .putExtra("address", c.address)
     )
 
-    private fun requestDefaultRole() {
-        if (Build.VERSION.SDK_INT >= 29) {
-            startActivityForResult(getSystemService(RoleManager::class.java).createRequestRoleIntent(RoleManager.ROLE_SMS), REQ_ROLE)
-        } else {
-            startActivity(Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT).putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, packageName))
-        }
-    }
 
     private fun requireDefault(): Boolean {
         if (SmsRepo.isDefault(this)) return true
@@ -905,7 +896,6 @@ class MainActivity : BaseActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         when (requestCode) {
-            REQ_ROLE -> { refreshBanner(); load(); return }
             REQ_BACKUP_COPY -> {
                 val uri = data?.data
                 // Plain thread: only reads our own file, so it shouldn't wait behind a long delete.
@@ -992,7 +982,6 @@ class MainActivity : BaseActivity() {
     }
 
     companion object {
-        private const val REQ_ROLE = 1
         private const val REQ_NOTIF = 2
         private const val REQ_EXPORT = 3
         private const val REQ_BACKUP_COPY = 4

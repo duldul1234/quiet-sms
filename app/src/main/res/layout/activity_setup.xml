@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Full-screen setup: shown instead of the inbox until Quiet SMS is the default SMS app. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/setup_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:paddingStart="28dp"
+    android:paddingEnd="28dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center_vertical"
+        android:orientation="vertical">
+
+        <FrameLayout
+            android:layout_width="64dp"
+            android:layout_height="64dp"
+            android:background="@drawable/setup_icon_bg">
+
+            <ImageView
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_gravity="center"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_stat_msg"
+                android:tint="@color/on_container" />
+        </FrameLayout>
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="Welcome to Quiet SMS"
+            android:textColor="?android:attr/textColorPrimary"
+            android:textSize="26sp" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:lineSpacingMultiplier="1.15"
+            android:text="Set it as your default SMS app to start. Your messages stay on this phone."
+            android:textColor="?android:attr/textColorSecondary"
+            android:textSize="16sp" />
+
+        <TextView
+            style="@style/SetupPoint"
+            android:layout_marginTop="28dp"
+            android:text="🔕   No pings from banks and promos" />
+
+        <TextView
+            style="@style/SetupPoint"
+            android:text="📋   One-tap OTP copy" />
+
+        <TextView
+            style="@style/SetupPoint"
+            android:text="🛡️   Scam warnings" />
+    </LinearLayout>
+
+    <!-- Shown after the system prompt is declined or doesn't appear. -->
+    <TextView
+        android:id="@+id/setup_hint"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="4dp"
+        android:gravity="center"
+        android:lineSpacingMultiplier="1.1"
+        android:text="Quiet SMS can't receive or manage texts until it's your default SMS app."
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/setup_settings"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:background="?android:attr/selectableItemBackground"
+        android:gravity="center"
+        android:text="Open default apps settings"
+        android:textColor="@color/accent_text"
+        android:textSize="15sp"
+        android:visibility="gone" />
+
+    <Button
+        android:id="@+id/setup_default"
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginBottom="24dp"
+        android:background="@drawable/brand_button_bg"
+        android:stateListAnimator="@null"
+        android:text="Set as default"
+        android:textAllCaps="false"
+        android:textColor="@color/on_brand"
+        android:textSize="16sp" />
+</LinearLayout>

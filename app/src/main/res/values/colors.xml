@@ -12,6 +12,7 @@
     <color name="chip_stroke">#33000000</color>
     <color name="container">#D3E3FD</color>
     <color name="on_container">#041E49</color>
+    <color name="on_brand">#FFFFFF</color>
     <color name="warn">#B3261E</color>
     <color name="warn_bg">#FCEEEE</color>
 </resources>

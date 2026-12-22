@@ -11,4 +11,5 @@
     <color name="chip_on">@android:color/system_accent1_100</color>
     <color name="container">@android:color/system_accent1_100</color>
     <color name="on_container">@android:color/system_accent1_900</color>
+    <color name="on_brand">@android:color/system_accent1_0</color>
 </resources>
