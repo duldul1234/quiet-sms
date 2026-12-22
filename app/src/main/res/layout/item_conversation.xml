@@ -116,6 +116,15 @@
                 android:textColor="@color/on_container"
                 android:textSize="13sp"
                 android:visibility="gone" />
+
+            <!-- Unread marker, right-aligned under the time. -->
+            <View
+                android:id="@+id/unread_dot"
+                android:layout_width="10dp"
+                android:layout_height="10dp"
+                android:layout_marginStart="10dp"
+                android:background="@drawable/unread_dot"
+                android:visibility="gone" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

@@ -943,7 +943,7 @@ class MainActivity : BaseActivity() {
             Avatar.bind(h.avatar, c.key, c.displayName)
             h.title.text = c.displayName
             h.snippet.text = c.snippet
-            // Unread: the time turns the accent colour and the preview darkens. Read: both stay grey.
+            // Unread: accent-coloured time, darker preview and a dot. Read: grey, no dot.
             h.snippet.setTextColor(if (unread) h.primaryColors else h.secondaryColors)
             if (unread) h.date.setTextColor(getColor(R.color.accent_text)) else h.date.setTextColor(h.secondaryColors)
             h.date.typeface = if (unread) Holder.medium else Typeface.DEFAULT
@@ -968,6 +968,7 @@ class MainActivity : BaseActivity() {
             h.blocked.show(settings.isBlocked(c.address))
             h.kept.show(settings.isKept(c.address))
             h.muted.show(settings.isSilenced(c.address, c.known))
+            h.unreadDot.show(unread)
             return v
         }
     }
@@ -984,6 +985,7 @@ class MainActivity : BaseActivity() {
         val blocked: View = v.findViewById(R.id.icon_blocked)
         val kept: View = v.findViewById(R.id.icon_kept)
         val muted: View = v.findViewById(R.id.icon_muted)
+        val unreadDot: View = v.findViewById(R.id.unread_dot)
         // Theme text colours as laid out, so read rows go back to exactly the same grey.
         val primaryColors: android.content.res.ColorStateList = title.textColors
         val secondaryColors: android.content.res.ColorStateList = snippet.textColors
