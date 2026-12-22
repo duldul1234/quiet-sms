@@ -59,6 +59,8 @@ class SearchActivity : BaseActivity() {
         }
         SmsRepo.reader.execute {
             val hits = SmsRepo.search(this, q)
+            // Show saved contacts by name, as the inbox does (follows the "contact names" setting).
+            hits.forEach { it.name = Contacts.label(this, it.address) }
             runOnUiThread {
                 empty.text = "No matches"
                 adapter.set(hits)
@@ -80,8 +82,9 @@ class SearchActivity : BaseActivity() {
         override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
             val v = convertView ?: layoutInflater.inflate(R.layout.item_conversation, parent, false)
             val h = items[position]
-            Avatar.bind(v.findViewById(R.id.avatar), Sender.key(h.address), Sender.display(h.address))
-            v.findViewById<TextView>(R.id.title).text = Sender.display(h.address)
+            val label = h.name ?: Sender.display(h.address)
+            Avatar.bind(v.findViewById(R.id.avatar), Sender.key(h.address), label)
+            v.findViewById<TextView>(R.id.title).text = label
             v.findViewById<TextView>(R.id.snippet).apply { text = h.body; maxLines = 2 } // show more of the match
             v.findViewById<TextView>(R.id.date).text = Fmt.date(this@SearchActivity, h.date)
             return v

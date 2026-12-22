@@ -37,7 +37,10 @@ class Conversation(
 
 class Msg(val id: Long, val body: String, val date: Long, val type: Int, val read: Boolean, val subId: Int)
 
-class SearchHit(val address: String, val body: String, val date: Long)
+class SearchHit(val address: String, val body: String, val date: Long) {
+    /** Contact name (or display form), looked up off the main thread before showing. */
+    var name: String? = null
+}
 
 /** All access to the system SMS store. Only the default SMS app may write. */
 object SmsRepo {
