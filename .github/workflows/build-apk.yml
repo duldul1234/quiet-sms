@@ -25,8 +25,31 @@ jobs:
       - name: Unit tests (OTP + sender rules)
         run: gradle testDebugUnitTest
 
+      # Fixed release key from repository secrets. Without it the build stops, so a debug-signed APK
+      # (which couldn't update the installed app) is never published.
+      - name: Load signing key
+        env:
+          QS_KEYSTORE_B64: ${{ secrets.QS_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$QS_KEYSTORE_B64" ]; then echo "::error::Signing key secret QS_KEYSTORE_B64 is missing"; exit 1; fi
+          umask 077
+          printf '%s' "$QS_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+          echo "QS_KEYSTORE=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+
       - name: Build release APK
+        env:
+          QS_KEYSTORE_PASSWORD: ${{ secrets.QS_KEYSTORE_PASSWORD }}
         run: gradle assembleRelease
+
+      - name: Remove signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.p12"
+
+      # Public certificate fingerprint only: lets you check every APK is signed with the same key.
+      - name: Show signing certificate
+        run: |
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          "$BT/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | grep -iE "SHA-256 digest|DN:"
 
       - uses: actions/upload-artifact@v4
         with:

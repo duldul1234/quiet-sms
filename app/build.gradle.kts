@@ -15,13 +15,28 @@ android {
         versionName = "1.0"
     }
 
+    // Fixed release key, supplied by CI from GitHub secrets (never stored in the repo). Same key every build,
+    // so a new APK installs over the old one and keeps the app's settings.
+    val releaseKeystore: String? = System.getenv("QS_KEYSTORE")
+    signingConfigs {
+        create("release") {
+            if (releaseKeystore != null) {
+                storeFile = file(releaseKeystore)
+                storeType = "pkcs12"
+                storePassword = System.getenv("QS_KEYSTORE_PASSWORD")
+                keyAlias = "quietsms"
+                keyPassword = System.getenv("QS_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            // Private sideload only: sign with the local debug key so the APK installs directly.
-            signingConfig = signingConfigs.getByName("debug")
+            // Local builds without the key fall back to the debug key (those APKs can't update a CI-built install).
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
         }
     }
 

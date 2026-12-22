@@ -8,3 +8,6 @@ local.properties
 .env
 
 apk/
+*.p12
+*.pem
+keystore-password.txt
