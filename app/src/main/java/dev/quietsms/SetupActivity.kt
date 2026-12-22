@@ -19,6 +19,7 @@ class SetupActivity : Activity() {
     private lateinit var hint: View
     private lateinit var openSettings: View
 
+    @Suppress("DEPRECATION") // pre-Android 11 inset API below
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -28,7 +29,6 @@ class SetupActivity : Activity() {
         val root = findViewById<View>(R.id.setup_root)
         val (l, t, r, b) = listOf(root.paddingLeft, root.paddingTop, root.paddingRight, root.paddingBottom)
         root.setOnApplyWindowInsetsListener { v, insets ->
-            @Suppress("DEPRECATION")
             val (top, bottom) = if (Build.VERSION.SDK_INT >= 30) {
                 insets.getInsets(WindowInsets.Type.systemBars()).let { it.top to it.bottom }
             } else insets.systemWindowInsetTop to insets.systemWindowInsetBottom
