@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- home_screen (1) | not_keyguard (8). The second flag is new in API 36, so it has no name at compileSdk 35;
+         older versions ignore it. Keeps the OTP widget off lock screens that can host widgets. -->
+    <integer name="otp_widget_category">9</integer>
+</resources>

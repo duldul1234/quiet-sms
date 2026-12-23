@@ -84,7 +84,11 @@ object Notifier {
                 semantic = Notification.Action.SEMANTIC_ACTION_MARK_AS_READ))
             b.addAction(action(ctx, id, "Mute sender", NotificationActionReceiver.MUTE, address, null, null))
         }
-        if (settings.hideOnLockScreen) {
+        if (otp != null && lockScreenShowsAll(ctx)) {
+            // PRIVATE would be shown in full with this phone setting, code included. SECRET keeps it off the lock
+            // screen; it still rings, and appears in full once the phone is unlocked.
+            b.setVisibility(Notification.VISIBILITY_SECRET)
+        } else if (otp != null || settings.hideOnLockScreen) {
             b.setVisibility(Notification.VISIBILITY_PRIVATE)
             b.setPublicVersion(
                 Notification.Builder(ctx, channel)
@@ -95,6 +99,14 @@ object Notifier {
         }
         ctx.getSystemService(NotificationManager::class.java).notify(id, b.build())
     }
+
+    /**
+     * Does the phone show full notification text while locked ("Show sensitive content")? Android ignores our
+     * redacted version then. If the setting can't be read, assume it does.
+     */
+    private fun lockScreenShowsAll(ctx: Context): Boolean = try {
+        android.provider.Settings.Secure.getInt(ctx.contentResolver, "lock_screen_allow_private_notifications") != 0
+    } catch (e: Exception) { true }
 
     /** One-message conversation: the sender as a Person (Android Auto shows the name and reads the text aloud). */
     private fun messaging(name: String, address: String, body: String): Notification.Style {

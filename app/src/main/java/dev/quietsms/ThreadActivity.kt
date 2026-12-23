@@ -40,6 +40,7 @@ class ThreadActivity : BaseActivity() {
     private lateinit var recipient: AutoCompleteTextView
     private lateinit var empty: TextView
     private var pickedName: String? = null
+    private var reading = false
     @Volatile private var threadIds = LongArray(0)
     @Volatile private var address = ""
     @Volatile private var known: Boolean? = null // saved in contacts; unknown numbers are quiet by default
@@ -63,11 +64,8 @@ class ThreadActivity : BaseActivity() {
 
         address = intent.getStringExtra("address").orEmpty()
         threadIds = intent.getLongArrayExtra("thread_ids") ?: LongArray(0)
-        // Launched via sms:/smsto: link from another app
-        intent.data?.let { data ->
-            if (address.isEmpty()) address = data.schemeSpecificPart.orEmpty().substringBefore('?').split(',', ';').first().trim()
-        }
-        intent.getStringExtra("sms_body")?.let { input.setText(it) }
+        // Text from an sms: link, passed on by ComposeActivity. Never sent without a tap on Send.
+        intent.getStringExtra("draft")?.let { input.setText(it) }
 
         // Alphanumeric senders can't receive replies, so hide the composer for them.
         val business = address.isNotEmpty() && Sender.isBusiness(address)
@@ -129,6 +127,15 @@ class ThreadActivity : BaseActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!locked) startReading()
+    }
+
+    override fun onUnlocked() = startReading()
+
+    /** Loads the chat, which also marks it read and clears its notification. Only once the app lock is passed. */
+    private fun startReading() {
+        if (reading) return
+        reading = true
         Notifier.cancel(this, address)
         contentResolver.registerContentObserver(Telephony.Sms.CONTENT_URI, true, observer)
         load()
@@ -136,6 +143,7 @@ class ThreadActivity : BaseActivity() {
 
     override fun onPause() {
         super.onPause()
+        reading = false
         contentResolver.unregisterContentObserver(observer)
         handler.removeCallbacks(reload)
     }

@@ -346,3 +346,20 @@ class Settings(ctx: Context) {
         }
     }
 }
+
+/** Cleans what other apps pass in through sms: / smsto: links. */
+object SmsLink {
+    private const val MAX_NUMBER = 20
+    private const val MAX_DRAFT = 1600 // about ten SMS parts
+
+    /** First recipient as a dialable number, or "" (which opens a blank new message). Sender names are not accepted. */
+    fun number(target: String?): String {
+        val first = target.orEmpty().substringBefore('?').split(',', ';').first().trim()
+        if (first.any { it.isLetter() }) return ""
+        val kept = first.filter { it in '0'..'9' || it == '*' || it == '#' || it == '+' }
+        val n = (if (kept.startsWith("+")) "+" else "") + kept.filter { it != '+' }
+        return if (n.length <= MAX_NUMBER && n.any { it in '0'..'9' }) n else ""
+    }
+
+    fun draft(text: String?): String = text.orEmpty().take(MAX_DRAFT)
+}

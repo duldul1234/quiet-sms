@@ -68,7 +68,7 @@ class SettingsActivity : BaseActivity() {
                 return@setOnCheckedChangeListener
             }
             settings.appLock = on
-            if (on) AppLock.unlocked = true
+            if (on) AppLock.unlock()
         }
 
         contactNames = findViewById(R.id.contact_names)

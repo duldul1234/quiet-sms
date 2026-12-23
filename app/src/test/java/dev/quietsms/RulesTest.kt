@@ -203,3 +203,23 @@ class VaultTest {
     @Test(expected = Vault.BadFileException::class)
     fun notABackup() { Vault.decrypt("just some text file, not a backup at all....".toByteArray(), pw()) }
 }
+
+class SmsLinkTest {
+    @Test fun plain() = assertEquals("+919800000001", SmsLink.number("+919800000001"))
+    @Test fun formatted() = assertEquals("+919800000001", SmsLink.number("(+91) 98000-00001"))
+    @Test fun slashes() = assertEquals("+919800000001", SmsLink.number("//+919800000001"))
+    @Test fun query() = assertEquals("9800000001", SmsLink.number("9800000001?body=hi 123"))
+    @Test fun firstOfMany() = assertEquals("9800000001", SmsLink.number("9800000001,9800000002"))
+    @Test fun shortCode() = assertEquals("57575", SmsLink.number("57575"))
+    /** Another app must not be able to open a bank's chat, or any chat, by name. */
+    @Test fun senderNameRejected() = assertEquals("", SmsLink.number("VM-EXMBNK"))
+    @Test fun emptyAndJunk() {
+        assertEquals("", SmsLink.number(null))
+        assertEquals("", SmsLink.number("+"))
+        assertEquals("", SmsLink.number("1".repeat(50)))
+    }
+    @Test fun draftIsCapped() {
+        assertEquals("", SmsLink.draft(null))
+        assertEquals(1600, SmsLink.draft("x".repeat(5000)).length)
+    }
+}

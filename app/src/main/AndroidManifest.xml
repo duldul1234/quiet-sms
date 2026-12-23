@@ -44,11 +44,15 @@
             </intent-filter>
         </activity>
 
-        <!-- Required for default-SMS role: handles "send SMS to ..." intents. -->
+        <!-- Chats are private to this app. Other apps can only ask for a new message, through ComposeActivity. -->
+        <activity android:name=".ThreadActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+
+        <!-- Required for default-SMS role: handles "send SMS to ..." intents. No screen, reads no messages. -->
         <activity
-            android:name=".ThreadActivity"
+            android:name=".ComposeActivity"
+            android:excludeFromRecents="true"
             android:exported="true"
-            android:windowSoftInputMode="adjustResize">
+            android:theme="@android:style/Theme.NoDisplay">
             <intent-filter>
                 <action android:name="android.intent.action.SENDTO" />
                 <category android:name="android.intent.category.DEFAULT" />

@@ -24,6 +24,12 @@ object AppLock {
     private var started = 0
     private var backgroundAt = 0L
     var unlocked = false
+        private set
+
+    fun unlock() { unlocked = true }
+
+    /** Ask again on the next screen, even within the grace period. */
+    fun lock() { unlocked = false }
 
     fun onStart() {
         if (started == 0 && backgroundAt > 0 && SystemClock.elapsedRealtime() - backgroundAt > GRACE_MS) unlocked = false
@@ -121,8 +127,14 @@ abstract class BaseActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (settings.appLock && !AppLock.unlocked) requireAuth() else showContent(true)
+        if (locked) requireAuth() else showContent(true)
     }
+
+    /** True while the app lock is on and hasn't been passed: screens must not act on messages yet. */
+    protected val locked get() = settings.appLock && !AppLock.unlocked
+
+    /** Called when the app lock is passed on this screen. May be followed by onResume. */
+    protected open fun onUnlocked() = Unit
 
     private fun showContent(visible: Boolean) {
         findViewById<View>(android.R.id.content)?.visibility = if (visible) View.VISIBLE else View.INVISIBLE
@@ -130,8 +142,9 @@ abstract class BaseActivity : Activity() {
 
     private fun unlocked() {
         authInFlight = false
-        AppLock.unlocked = true
+        AppLock.unlock()
         showContent(true)
+        onUnlocked()
     }
 
     private fun requireAuth() {

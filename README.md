@@ -59,8 +59,9 @@ A small Android SMS app for inboxes full of bank alerts, OTPs and promos. Busine
 ### Backup, privacy and security
 - **Encrypted backup:** personal chats and kept senders are saved to a password-protected `.qsms` file (AES-256-GCM, key derived with PBKDF2-HMAC-SHA256 at 600,000 iterations). Restoring skips messages already on the phone. A forgotten password can't be recovered.
 - **Export** to a plain-text file through the system file picker.
-- **App lock** with fingerprint, face or screen lock. It locks again 60 seconds after you leave the app.
-- **Screens:** screenshot blocking and a blank Recents preview are on by default, and message text is hidden on the lock screen.
+- **App lock** with fingerprint, face or screen lock. It locks again 60 seconds after you leave the app. Other apps can't open your chats: they can only ask for a new message to a number, and that always asks for the lock.
+- **Screens:** screenshot blocking and a blank Recents preview are on by default.
+- **Lock screen:** OTP codes never show while the phone is locked. Other message text is hidden too, as long as the phone's own setting hides sensitive content.
 - **Diagnostics** in Settings record timings, counts and errors only, never message text, numbers or sender IDs. Nothing leaves the phone unless you share it.
 
 ## Install
@@ -128,4 +129,4 @@ OTP detection is a heuristic. When a code is missed, add a test with the message
 - **The `-P` promotional rule** follows the reported TRAI header convention. Check it against the senders you actually receive before turning on "Discard promotional senders".
 - **Scam warnings and smart tabs** use keyword patterns, not a service, so treat them as hints.
 - **The Quick Settings tile** needs the phone unlocked, but it doesn't ask for the in-app lock.
-- **The widget** shows "Locked" while the app lock is on.
+- **The widget** shows "Locked" while the app lock is on. It asks to be kept off lock screens (Android 16 and later).

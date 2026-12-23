@@ -43,6 +43,8 @@
                 android:text="Kept senders are never deleted. Add the Latest OTP widget from your home screen's widget list." />
             <Switch android:id="@+id/hide_on_lock" style="@style/SettingSwitch"
                 android:text="Hide message text on the lock screen" />
+            <TextView style="@style/Hint"
+                android:text="OTP codes never show while the phone is locked. Other messages stay hidden only if your phone\'s own lock-screen setting also hides sensitive content." />
 
             <!-- Quick replies -->
             <TextView style="@style/SectionHeader" android:text="Quick replies" />
